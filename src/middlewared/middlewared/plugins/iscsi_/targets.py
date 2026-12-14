@@ -213,7 +213,7 @@ class iSCSITargetService(CRUDService):
             data['mode'] != 'ISCSI' and
             not await self.middleware.call('fc.capable')
         ):
-            verrors.add(f'{schema_name}.mode', 'Fibre Channel not enabled')
+            verrors.add(f'{schema_name}.mode', 'No supported Fibre Channel HBA is available')
 
         # Creating target without groups should be allowed for API 1.0 compat
         # if not data['groups']:

@@ -327,7 +327,7 @@ class NFSService(SystemServiceService):
 
         `rdma` -    Enable/Disable NFS over RDMA support
                     Available on supported platforms and requires an installed and RDMA capable NIC.
-                    NFS over RDMA uses port 20040.
+                    NFS over RDMA uses port 20049.
 
                     INPUT: Enable/Disable
                     Default: Disable

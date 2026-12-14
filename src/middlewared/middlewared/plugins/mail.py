@@ -1,9 +1,15 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=truenas-middleware
+# AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
+
 from middlewared.schema import accepts, Bool, Dict, Int, List, Password, Patch, Ref, returns, Str
 from middlewared.service import CallError, ConfigService, ValidationErrors, job, periodic, private
 import middlewared.sqlalchemy as sa
 from middlewared.utils import ProductName, BRAND
 from middlewared.utils.mako import get_template
 from middlewared.validators import Email
+from .mail_envelope import recipient_addresses
 
 from collections import deque
 from datetime import datetime, timedelta
@@ -29,9 +35,10 @@ class DenyNetworkActivity(Exception):
 
 
 class QueueItem:
-    def __init__(self, message):
+    def __init__(self, message, recipients):
         self.attempts = 0
         self.message = message
+        self.recipients = recipients
 
 
 class MailQueue:
@@ -42,8 +49,8 @@ class MailQueue:
         self.queue = deque(maxlen=self.MAX_QUEUE_LIMIT)
         self.lock = Lock()
 
-    def append(self, message):
-        self.queue.append(QueueItem(message))
+    def append(self, message, recipients):
+        self.queue.append(QueueItem(message, recipients))
 
     def __enter__(self):
         self.lock.acquire()
@@ -297,6 +304,7 @@ class MailService(ConfigService):
             to = self.middleware.call_sync('mail.local_administrators_emails')
             if not to:
                 raise CallError('None of the local administrators has an e-mail address configured')
+        recipients = recipient_addresses(to + (message.get('cc') or []))
 
         if message.get('attachments'):
             job.check_pipe("input")
@@ -376,7 +384,7 @@ class MailService(ConfigService):
                     # This is because FreeNAS doesn't run a full MTA.
                     # else:
                     #    server.connect()
-                    server.sendmail(from_addr.encode(), to, msg.as_string())
+                    server.sendmail(from_addr.encode(), recipients, msg.as_string())
         except DenyNetworkActivity:
             self.logger.warning('Sending email denied')
             return False
@@ -391,7 +399,7 @@ class MailService(ConfigService):
             self.logger.warning('Failed to send email', exc_info=True)
             if message['queue']:
                 with self.mail_queue as mq:
-                    mq.append(msg)
+                    mq.append(msg, recipients)
             raise CallError(f'Failed to send email: {e}')
         return True
 
@@ -445,7 +453,7 @@ class MailService(ConfigService):
                             # error
                             queue.message['From'] = self._from_addr(config)
                             server.sendmail(queue.message['From'].encode(),
-                                            queue.message['To'].split(', '),
+                                            queue.recipients,
                                             queue.message.as_string())
                 except DenyNetworkActivity:
                     # no reason to queue up email since network activity was
