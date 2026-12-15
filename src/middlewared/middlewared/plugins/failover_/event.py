@@ -462,6 +462,13 @@ class FailoverEventsService(Service):
             job.set_progress(None, description='IGNORED')
             raise IgnoreFailoverEvent()
 
+        # The queued event may have waited behind promotion of these pools.
+        pool_names = [volume['name'] for volume in fobj['volumes']]
+        if pool_names:
+            fobj['volumes'] = self.run_call(
+                'pool.query', [('name', 'in', pool_names)], {'select': ['name', 'guid', 'status']},
+            )
+
         for name, target in (('docker', self.stop_apps), ('virt', self.stop_virt)):
             threading.Thread(target=target, name=f'ha_stop_{name}').start()
         self.run_call('service.stop', 'netdata', self.HA_PROPAGATE)

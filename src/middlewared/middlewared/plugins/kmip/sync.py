@@ -67,7 +67,7 @@ class KMIPService(Service, KMIPServerMixin):
 
     @accepts(roles=['KMIP_WRITE'])
     @returns()
-    async def clear_sync_pending_keys(self):
+    async def clear_sync_pending_keys(self, include_managed=False):
         """
         Clear all keys which are pending to be synced between KMIP server and TN database.
 
@@ -76,9 +76,9 @@ class KMIPService(Service, KMIPServerMixin):
         """
         config = await self.middleware.call('kmip.config')
         clear = not config['enabled']
-        if clear or not config['manage_zfs_keys']:
+        if include_managed or clear or not config['manage_zfs_keys']:
             await self.middleware.call('kmip.clear_sync_pending_zfs_keys')
-        if clear or not config['manage_sed_disks']:
+        if include_managed or clear or not config['manage_sed_disks']:
             await self.middleware.call('kmip.clear_sync_pending_sed_keys')
 
     @private

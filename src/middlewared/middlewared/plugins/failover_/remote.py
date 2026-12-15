@@ -172,25 +172,30 @@ class RemoteClient(object):
         proxies = {'http': '', 'https': ''}
 
         options = options or {}
-        r = requests.post(
-            f'http://{self.remote_ip}:6000/_upload/',
-            proxies=proxies,
-            files=[
-                ('data', json.dumps({
-                    'method': 'filesystem.put',
-                    'params': [remote_path, options],
-                })),
-                ('file', open(local_path, 'rb')),
-            ],
-            headers={
-                'Authorization': f'Token {token}',
-            },
-        )
+        with open(local_path, 'rb') as stream:
+            r = requests.post(
+                f'http://{self.remote_ip}:6000/_upload/',
+                proxies=proxies,
+                files=[
+                    ('data', json.dumps({
+                        'method': 'filesystem.put',
+                        'params': [remote_path, options],
+                    })),
+                    ('file', stream),
+                ],
+                headers={
+                    'Authorization': f'Token {token}',
+                },
+                timeout=(15, 3600),
+            )
         if r.status_code != 200:
             raise CallError(f'Failed to send {local_path} to Standby Controller: {r.text}')
         job_id = r.json()['job_id']
         # TODO: use event subscription in the client instead of polling
+        deadline = time.monotonic() + 3600
         while True:
+            if time.monotonic() >= deadline:
+                raise CallError(f'Timed out waiting for standby upload job {job_id}', errno.ETIMEDOUT)
             rjob = self.client.call('core.get_jobs', [('id', '=', job_id)])
             if rjob:
                 rjob = rjob[0]

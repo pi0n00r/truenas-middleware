@@ -132,6 +132,10 @@ class KMIPService(ConfigService):
             verrors.add('kmip_update.change_server', 'Please update server field to reflect the new server.')
         if change_server and not new['enabled']:
             verrors.add('kmip_update.enabled', 'Must be enabled when change server is enabled.')
+        if old['enabled'] and not change_server and any(
+            old[key] != new[key] for key in ('server', 'port')
+        ):
+            verrors.add('kmip_update.change_server', 'Use change_server to migrate keys before changing the endpoint.')
 
         force_clear = new.pop('force_clear', False)
         clear_keys = force_clear if change_server else False
@@ -148,7 +152,7 @@ class KMIPService(ConfigService):
         job.set_progress(30, 'Initial Validation complete')
 
         if clear_keys:
-            await self.middleware.call('kmip.clear_sync_pending_keys')
+            await self.middleware.call('kmip.clear_sync_pending_keys', force_clear)
             job.set_progress(50, 'Cleared keys pending sync')
 
         if change_server:
@@ -184,6 +188,7 @@ class KMIPService(ConfigService):
                 raise CallError(f'Failed to sync keys from {old["server"]} to host: {errors}')
 
             if await self.middleware.call('kmip.kmip_sync_pending'):
+                await self.middleware.call('datastore.update', self._config.datastore, old['id'], old)
                 raise CallError(sync_error)
 
             job.set_progress(80, 'Successfully synced keys from existing server to local database')
@@ -197,6 +202,21 @@ class KMIPService(ConfigService):
             await self.middleware.call('kmip.initialize_keys')
         if any(old[k] != new[k] for k in ('enabled', 'manage_zfs_keys', 'manage_sed_disks')) or change_server:
             job.set_progress(90, 'Starting sync between local database and configured KMIP server')
-            await self.middleware.call('kmip.sync_keys')
+            if change_server:
+                sync_jobs = [
+                    await self.middleware.call(f'kmip.{name}')
+                    for name in ('sync_zfs_keys', 'sync_sed_keys')
+                ]
+                errors = []
+                for sync_job in sync_jobs:
+                    await sync_job.wait()
+                    if sync_job.error:
+                        errors.append(sync_job.error)
+                    elif sync_job.result:
+                        errors.append(f'Failed to sync {",".join(sync_job.result)}')
+                if errors:
+                    raise CallError('Failed to sync keys to the new KMIP server: ' + '\n'.join(errors))
+            else:
+                await self.middleware.call('kmip.sync_keys')
 
         return await self.config()

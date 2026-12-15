@@ -4,19 +4,15 @@
 # Copyright (c) iXsystems Inc. dba TrueNAS
 
 import subprocess
-import contextlib
 import os
 import signal
 
 from middlewared.service import Service, CallError
 from middlewared.utils.os import get_pids
-from middlewared.utils import MIDDLEWARE_RUN_DIR, ProductType
+from middlewared.utils import ProductType
 from middlewared.utils.cgroups import move_to_root_cgroups
 from fenced.fence import ExitCode as FencedExitCodes
 
-
-PID_FILE = os.path.join(MIDDLEWARE_RUN_DIR, 'fenced.pid')
-IS_ALIVE_SIGNAL = 0
 
 
 class FencedService(Service):
@@ -77,34 +73,14 @@ class FencedService(Service):
                     pass
 
     def run_info(self):
-        res = {'running': False, 'pid': ''}
-        with contextlib.suppress(Exception):
-            with open(PID_FILE, 'rb') as f:
-                res['pid'] = int(f.read().decode())
-
-        check_running_procs = False
-        if res['pid']:
+        # A stale PID file can point to an unrelated process after PID reuse.
+        for proc in get_pids():
             try:
-                os.kill(res['pid'], IS_ALIVE_SIGNAL)
-            except OSError:
-                check_running_procs = True
-            else:
-                res['running'] = True
-        else:
-            check_running_procs = True
-
-        if check_running_procs:
-            # either 1. no pid in file or 2. pid in file is wrong/stale
-            for proc in get_pids():
-                try:
-                    is_fenced = proc.name == b'fenced'
-                except FileNotFoundError:
-                    continue
-                if is_fenced and b'/usr/bin/fenced' in proc.cmdline.split()[:2]:
-                    res['pid'] = proc.pid
-                    res['running'] = True
-
-        return res
+                if proc.name == b'fenced' and b'/usr/bin/fenced' in proc.cmdline.split()[:2]:
+                    return {'running': True, 'pid': proc.pid}
+            except FileNotFoundError:
+                continue
+        return {'running': False, 'pid': ''}
 
     def signal(self, options):
         res = self.middleware.call_sync('failover.fenced.run_info')

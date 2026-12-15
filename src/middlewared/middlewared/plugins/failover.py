@@ -143,8 +143,11 @@ class FailoverService(ConfigService):
     @accepts()
     @returns(Bool())
     def licensed(self):
-        """Preserve the HA eligibility API using detected HA-capable hardware."""
-        return self.middleware.call_sync('system.is_ha_capable')
+        """Allow HA peer operations only with hardware and a known controller position."""
+        return (
+            self.middleware.call_sync('system.is_ha_capable') and
+            self.middleware.call_sync('failover.node') in ('A', 'B')
+        )
 
     @private
     async def ha_mode(self):
@@ -1295,9 +1298,11 @@ async def service_remote(middleware, service, verb, options):
 
 
 async def _event_system_ready(middleware, event_type, args):
-    # called when system is ready to issue an event in case HA upgrade is pending.
-    if await middleware.call('failover.status') in ('MASTER', 'SINGLE'):
-        return
+    # The standby can recover encryption keys only after its peer is reachable.
+    if await middleware.call('failover.status') == 'BACKUP':
+        asyncio.get_running_loop().call_later(
+            30, lambda: middleware.create_task(middleware.call('failover.sync_keys_from_remote_node')),
+        )
 
 
 def remote_status_event(middleware, *args, **kwargs):

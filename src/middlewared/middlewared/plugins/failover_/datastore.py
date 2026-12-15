@@ -7,6 +7,7 @@ import os
 import time
 
 from middlewared.service import Service
+from middlewared.service_exception import CallError
 from middlewared.plugins.config import FREENAS_DATABASE
 from middlewared.plugins.datastore.connection import thread_pool
 from middlewared.utils.threading import start_daemon_thread, set_thread_name
@@ -91,7 +92,8 @@ class FailoverDatastoreService(Service):
         self.middleware.call_sync(
             'failover.send_file', token, FREENAS_DATABASE, FREENAS_DATABASE_REPLICATED, transfer_options
         )
-        self.middleware.call_sync('failover.call_remote', 'failover.datastore.receive')
+        if not self.middleware.call_sync('failover.call_remote', 'failover.datastore.receive'):
+            raise CallError('Standby controller rejected the replicated database')
 
         self.failure = False
         self.middleware.call_sync('alert.oneshot_delete', 'FailoverSyncFailed', None)
@@ -132,10 +134,11 @@ class FailoverDatastoreService(Service):
                 'Received database alembic revision (%s) does not match local database alembic revision (%s)',
                 rep_vers, loc_vers
             )
-            return
+            return False
 
         os.rename(FREENAS_DATABASE_REPLICATED, FREENAS_DATABASE)
         self.middleware.call_sync('datastore.setup')
+        return True
 
     async def force_send(self):
         if await self.middleware.call('failover.status') == 'MASTER':
