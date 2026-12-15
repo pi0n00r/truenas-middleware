@@ -126,12 +126,12 @@ class FailoverRebootService(Service):
         job.set_progress(100, 'Peer rebooted')
 
     async def _ensure_remote_be(self, id_: str):
-        remote = await self._peer(
-            'boot.environment.query', [[['active', '=', True]], {'get': True}],
+        target = await self._peer(
+            'boot.environment.query', [[['id', '=', id_]], {'get': True}],
         )
-        if remote['id'] == id_:
+        if target['activated']:
             return False
-        await self._peer('boot.environment.activate', [id_])
+        await self._peer('boot.environment.activate', [{'id': id_}])
         return True
 
     @private

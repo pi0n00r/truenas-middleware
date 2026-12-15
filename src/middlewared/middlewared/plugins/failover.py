@@ -103,9 +103,6 @@ class FailoverService(ConfigService):
         new.update(data)
 
         if master is not NOT_PROVIDED:
-            # The node making the call is the one we want to make MASTER by default
-            new['master_node'] = await self.middleware.call('failover.node')
-        else:
             new['master_node'] = await self._master_node(master)
 
         verrors = ValidationErrors()
@@ -364,7 +361,7 @@ class FailoverService(ConfigService):
         self.middleware.call_sync('failover.datastore.send')
 
         self.logger.debug('Syncing cached encryption keys to' + standby)
-        self.middleware.call_sync('failover.sync_keys_to_remote_node')
+        self.middleware.call_sync('failover.sync_keys_to_remote_node', True, True)
 
         self.logger.debug('Syncing zpool cachefile, license, pwenc and authorized_keys files to' + standby)
         self.send_small_file('/data/license')
@@ -409,6 +406,12 @@ class FailoverService(ConfigService):
                 first = True
                 dest = path if dest is None else dest
                 opts = {'mode': st.st_mode, 'uid': st.st_uid, 'gid': st.st_gid}
+                if st.st_size == 0:
+                    self.middleware.call_sync(
+                        'failover.call_remote', 'filesystem.file_receive',
+                        [dest, '', {**opts, 'append': False}],
+                    )
+                    return
                 while True:
                     read = f.read(1024 * 1024 * 10)
                     if not read:
@@ -1011,15 +1014,19 @@ class FailoverService(ConfigService):
             )
 
     @private
-    async def sync_keys_to_remote_node(self, lock=True):
+    async def sync_keys_to_remote_node(self, lock=True, strict=False):
         """
         Sync ZFS encryption keys to the standby node.
         """
         if not await self.middleware.call('failover.licensed'):
+            if strict:
+                raise CallError('HA is not active; encryption keys were not synchronized')
             return
 
         # only sync keys if we're the MASTER node
         if (await self.middleware.call('failover.status')) != 'MASTER':
+            if strict:
+                raise CallError('This controller is not MASTER; encryption keys were not synchronized')
             return
 
         # make sure we can contact the BACKUP node
@@ -1029,8 +1036,11 @@ class FailoverService(ConfigService):
             self.logger.error(
                 'Failed to contact standby controller when syncing encryption keys', exc_info=True
             )
+            if strict:
+                raise CallError('Failed to contact standby controller when syncing encryption keys')
             return
 
+        failures = []
         async with ENCRYPTION_CACHE_LOCK if lock else asyncnullcontext():
             try:
                 keys = await self.encryption_keys()
@@ -1040,6 +1050,7 @@ class FailoverService(ConfigService):
             except Exception as e:
                 await self.middleware.call('alert.oneshot_create', 'FailoverKeysSyncFailed', None)
                 self.logger.error('Failed to sync keys with standby controller: %s', str(e), exc_info=True)
+                failures.append('ZFS encryption keys')
             else:
                 await self.middleware.call('alert.oneshot_delete', 'FailoverKeysSyncFailed', None)
             try:
@@ -1054,8 +1065,12 @@ class FailoverService(ConfigService):
                 self.logger.error(
                     'Failed to sync KMIP keys with standby controller: %s', str(e), exc_info=True
                 )
+                failures.append('KMIP keys')
             else:
                 await self.middleware.call('alert.oneshot_delete', 'FailoverKMIPKeysSyncFailed', None)
+
+        if strict and failures:
+            raise CallError(f'Failed to synchronize {", ".join(failures)} with standby controller')
 
 
 async def ha_permission(middleware, app):

@@ -274,7 +274,7 @@ class KMIPService(Service, KMIPServerMixin):
         except ValueError:
             pass
         else:
-            self.middleware.call_sync('alert.oneshot_create', 'KMIPSEDGlobalPasswordSyncFailure')
+            self.middleware.call_sync('alert.oneshot_create', 'KMIPSEDGlobalPasswordSyncFailure', None)
         finally:
             if failed:
                 self.middleware.call_sync(

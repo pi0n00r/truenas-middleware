@@ -36,6 +36,7 @@ class InternalInterfaceService(Service):
                         return [i.name]
                 except FileNotFoundError:
                     continue
+            return []
         elif hardware in ('PUMA', 'ECHOWARP', 'LAJOLLA2', 'SUBLIGHT'):
             return ['ntb0']
         else:
