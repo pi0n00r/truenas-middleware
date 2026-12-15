@@ -25,10 +25,14 @@ class KmipService(PseudoServiceBase):
     name = "kmip"
 
     async def start(self):
-        return False
+        await self.middleware.call("service.start", "ssl")
+        await self.middleware.call("etc.generate", "kmip")
 
     async def get_state(self):
-        return ServiceState(False, [])
+        return ServiceState(
+            (await self.middleware.call('kmip.config'))['enabled'],
+            [],
+        )
 
 
 class LoaderService(PseudoServiceBase):
