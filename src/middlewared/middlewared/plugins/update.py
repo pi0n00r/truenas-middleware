@@ -1,7 +1,12 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=genasis
+# AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
 from middlewared.schema import accepts, Bool, Dict, Str
 from middlewared.service import job, private, CallError, Service, pass_app
 import middlewared.sqlalchemy as sa
-from middlewared.plugins.update_.utils import UPLOAD_LOCATION
+from middlewared.plugins.update_.utils import UPLOAD_LOCATION, scale_update_server
+from middlewared.plugins.update_.profiles import PROFILES, profile_allows
 
 import enum
 import errno
@@ -15,11 +20,13 @@ SYSTEM_UPGRADE_REBOOT_REASON = 'System upgrade'
 
 
 def parse_train_name(name):
-    split = (name + '-').split('-')
-    version = split[2]
-    branch = split[3]
-
-    return [version, branch]
+    parts = name.split('-')
+    if len(parts) >= 3 and parts[0].lower() == 'genasis':
+        return [parts[1], '-'.join(parts[2:])]
+    if len(parts) >= 4 and parts[0] == 'TrueNAS' and parts[1] == 'SCALE':
+        # Existing installations can still carry the legacy four-part train.
+        return [parts[2], '-'.join(parts[3:])]
+    raise ValueError(f'Invalid update train: {name!r}')
 
 
 class CompareTrainsResult(enum.Enum):
@@ -36,7 +43,7 @@ BAD_UPGRADES = {
         that train.
     """),
     CompareTrainsResult.MAJOR_DOWNGRADE: textwrap.dedent("""\
-        Downgrading TrueNAS installation is not supported.
+        Downgrading a geNASis installation is not supported.
         If you have an existing boot environment that uses that train, boot into it in order to upgrade
         that train.
     """),
@@ -44,6 +51,9 @@ BAD_UPGRADES = {
 
 
 def compare_trains(t1, t2):
+    if (t1.split('-', 1)[0].lower() == 'genasis') != (t2.split('-', 1)[0].lower() == 'genasis'):
+        raise ValueError('Online update trains cannot cross product families')
+
     v1 = parse_train_name(t1)
     v2 = parse_train_name(t2)
 
@@ -68,6 +78,7 @@ class UpdateModel(sa.Model):
     id = sa.Column(sa.Integer(), primary_key=True)
     upd_autocheck = sa.Column(sa.Boolean(), default=True)
     upd_train = sa.Column(sa.String(50))
+    upd_profile = sa.Column(sa.String(20), default='GENERAL')
 
 
 class UpdateService(Service):
@@ -92,13 +103,30 @@ class UpdateService(Service):
         await self.middleware.call('service.restart', 'cron')
 
     @accepts(roles=['SYSTEM_UPDATE_READ'])
+    async def get_profile(self):
+        return (await self.middleware.call('datastore.config', 'system.update'))['upd_profile']
+
+    @accepts(roles=['SYSTEM_UPDATE_READ'])
+    def profile_choices(self):
+        return {key: {'name': value[0], 'description': value[1]} for key, value in PROFILES.items()}
+
+    @accepts(Str('profile', enum=list(PROFILES)), roles=['SYSTEM_UPDATE_WRITE'])
+    async def set_profile(self, profile):
+        config = await self.middleware.call('datastore.config', 'system.update')
+        if config['upd_profile'] != profile:
+            await self.middleware.call('datastore.update', 'system.update', config['id'], {'upd_profile': profile})
+        return True
+
+    @accepts(roles=['SYSTEM_UPDATE_READ'])
     def get_trains(self):
         """
         Returns available trains dict and the currently configured train as well as the
         train of currently booted environment.
         """
 
-        self.middleware.call_sync('network.general.will_perform_activity', 'update')
+        has_feed = bool(scale_update_server())
+        if has_feed:
+            self.middleware.call_sync('network.general.will_perform_activity', 'update')
 
         data = self.middleware.call_sync('datastore.config', 'system.update')
 
@@ -109,26 +137,34 @@ class UpdateService(Service):
         for name, train in list(trains.items()):
             try:
                 result = compare_trains(current_train, name)
-            except Exception:
+            except ValueError:
                 self.logger.warning(
                     "Failed to compare trains %r and %r", current_train, name, exc_info=True
                 )
+                trains.pop(name)
                 continue
             else:
                 if result in BAD_UPGRADES:
                     trains.pop(name)
                     continue
 
+            if has_feed and not profile_allows(
+                train.get('profile') if isinstance(train, dict) else None, data['upd_profile']
+            ):
+                trains.pop(name)
+                continue
+
             if not selected and data['upd_train'] == name:
                 selected = data['upd_train']
             if name in trains_data['trains_redirection']:
                 trains.pop(name)
                 continue
-        if not data['upd_train'] or not selected:
-            selected = current_train
-
         if selected in trains_data['trains_redirection']:
             selected = trains_data['trains_redirection'][selected]
+        if not trains:
+            trains[current_train] = {'description': 'geNASis: manual update files'}
+        if selected not in trains:
+            selected = current_train if current_train in trains else next(iter(trains))
         return {
             'trains': trains,
             'current': current_train,
@@ -148,21 +184,26 @@ class UpdateService(Service):
         """
         if trains is None:
             trains = self.get_trains()
+        data = self.middleware.call_sync('datastore.config', 'system.update')
+        if scale_update_server() and not profile_allows(
+            trains['trains'].get(train, {}).get('profile'), data['upd_profile']
+        ):
+            raise CallError('Train does not match the selected update profile.', errno.EINVAL)
         if train != trains['selected']:
             if train not in trains['trains']:
                 raise CallError('Invalid train name.', errno.ENOENT)
 
             try:
                 result = compare_trains(trains['current'], train)
-            except Exception:
+            except ValueError as e:
                 self.logger.warning(
                     "Failed to compare trains %r and %r", trains['current'], train, exc_info=True
                 )
+                raise CallError('Invalid train name.', errno.EINVAL) from e
             else:
                 if result in BAD_UPGRADES:
                     raise CallError(BAD_UPGRADES[result])
 
-            data = self.middleware.call_sync('datastore.config', 'system.update')
             if data['upd_train'] != train:
                 self.middleware.call_sync('datastore.update', 'system.update', data['id'], {
                     'upd_train': train

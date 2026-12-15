@@ -1,3 +1,7 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=genasis
+# AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
 import json
 
 from aiohttp import ClientResponseError, ClientSession, ClientTimeout
@@ -6,12 +10,11 @@ from middlewared.service import CallError, private, Service
 from middlewared.utils.network import INTERNET_TIMEOUT
 from middlewared.utils.functools_ import cache
 from .utils import can_update, scale_update_server, SCALE_MANIFEST_FILE
+from .profiles import profile_allows
 
 
 class UpdateService(Service):
     opts = {'raise_for_status': True, 'trust_env': True, 'timeout': ClientTimeout(INTERNET_TIMEOUT)}
-    update_srv = scale_update_server()
-
     @private
     @cache
     def get_manifest_file(self):
@@ -29,7 +32,13 @@ class UpdateService(Service):
 
     @private
     async def get_scale_update(self, train, current_version):
-        new_manifest = await self.fetch(f"{self.update_srv}/{train}/manifest.json")
+        if not (server := scale_update_server()):
+            return {"status": "UNAVAILABLE"}
+
+        new_manifest = await self.fetch(f"{server}/{train}/manifest.json")
+        selected_profile = (await self.middleware.call('datastore.config', 'system.update'))['upd_profile']
+        if not profile_allows(new_manifest.get('profile'), selected_profile):
+            return {"status": "UNAVAILABLE"}
         if not can_update(current_version, new_manifest["version"]):
             return {"status": "UNAVAILABLE"}
 
@@ -38,17 +47,19 @@ class UpdateService(Service):
             "changes": [{
                 "operation": "upgrade",
                 "old": {
-                    "name": "TrueNAS",
+                    "name": "geNASis",
                     "version": current_version,
                 },
                 "new": {
-                    "name": "TrueNAS",
+                    "name": "geNASis",
                     "version": new_manifest["version"],
                 }
             }],
             "notice": None,
             "notes": None,
-            "release_notes_url": await self.middleware.call("system.release_notes_url", new_manifest["version"]),
+            "release_notes_url": new_manifest.get("release_notes_url") or await self.middleware.call(
+                "system.release_notes_url", new_manifest["version"]
+            ),
             "changelog": new_manifest["changelog"],
             "version": new_manifest["version"],
             "filename": new_manifest["filename"],
@@ -58,10 +69,15 @@ class UpdateService(Service):
 
     @private
     async def get_trains_data(self):
-        return {
-            "current_train": (await self.middleware.call("update.get_manifest_file"))["train"],
-            **(await self.fetch(f"{self.update_srv}/trains.json"))
-        }
+        current_train = (await self.middleware.call("update.get_manifest_file"))["train"]
+        if not (server := scale_update_server()):
+            return {
+                "current_train": current_train,
+                "trains": {current_train: {"description": "geNASis [release]: manual update files"}},
+                "trains_redirection": {},
+            }
+
+        return {"current_train": current_train, **(await self.fetch(f"{server}/trains.json"))}
 
     @private
     async def check_train(self, train):
