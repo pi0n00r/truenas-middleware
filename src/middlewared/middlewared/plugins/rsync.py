@@ -39,6 +39,7 @@ import shlex
 import tempfile
 
 from middlewared.common.attachment import LockableFSAttachmentDelegate
+from middlewared.plugins.rsync_.nextcloud_acl import nextcloud_rsync_acl_dataset
 from middlewared.plugins.rsync_.utils import get_host_key_file_contents_from_ssh_credentials, quote_extra_args
 from middlewared.schema import accepts, Bool, Cron, Dict, Str, Int, List, Patch, returns
 from middlewared.validators import Range
@@ -549,11 +550,12 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
 
     @private
     @contextlib.contextmanager
-    def commandline(self, id_):
+    def commandline(self, id_, rsync=None):
         """
         Helper method to generate the rsync command avoiding code duplication.
         """
-        rsync = self.middleware.call_sync('rsynctask.get_instance', id_)
+        if rsync is None:
+            rsync = self.middleware.call_sync('rsynctask.get_instance', id_)
         path = shlex.quote(rsync['path'])
 
         with contextlib.ExitStack() as exit_stack:
@@ -654,7 +656,24 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
             self.middleware.call_sync('rsynctask.generate_locked_alert', id_)
             return
 
-        with self.commandline(id_) as commandline:
+        # The opt-in install profile permits rsync's required chmod operations
+        # on an exact NFSv4 dataset root without discarding its named ACL entries.
+        # Leave other datasets and tasks untouched.
+        if self.middleware.call_sync('keyvalue.get', 'genasis:nextcloud_profile', False):
+            destination = os.path.normpath(rsync['path'])
+            if rsync['direction'] == 'PULL' and destination.startswith('/mnt/'):
+                dataset_id = destination.removeprefix('/mnt/')
+                datasets = self.middleware.call_sync(
+                    'pool.dataset.query', [('id', '=', dataset_id)],
+                    {'extra': {'retrieve_children': False}},
+                )
+                if selected := nextcloud_rsync_acl_dataset(rsync, datasets):
+                    self.middleware.call_sync('pool.dataset.update', selected, {'aclmode': 'PASSTHROUGH'})
+                    job.logs_fd.write(
+                        f'Nextcloud profile: set aclmode=PASSTHROUGH on {selected} before rsync\n'.encode()
+                    )
+
+        with self.commandline(id_, rsync) as commandline:
             cp = run_command_with_user_context(
                 commandline, rsync['user'], output=False, callback=lambda v: job.logs_fd.write(v),
             )
