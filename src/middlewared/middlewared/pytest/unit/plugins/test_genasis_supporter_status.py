@@ -5,6 +5,7 @@
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
 
 import base64
+import hashlib
 import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
@@ -27,6 +28,21 @@ def _token(key, product, typ, receipt_id, payment_ref, issued_at, **claims):
     message = f'{header}.{payload}'
     signature = base64.urlsafe_b64encode(key.sign(message.encode())).rstrip(b'=').decode()
     return f'{message}.{signature}'
+
+
+@pytest.mark.parametrize('kid,x', [
+    ('uzzkcWu1knslMSREX4f-1YD4vY0z3cOu5y7W_ZLdecM',
+     'HGnvejdA6AxjlC5Ws7zxu1wq45KaIXebaec84w19eK0'),
+    ('giWuvSz9qERnLImjNXniTJ7KlKWcCNjw50S7bgsMXnI',
+     '-fo7i7EjWmg_Bfkj2Gry7Wfe9zaNs8ZjYDZxBOIfYII'),
+])
+def test_issuer_public_key_matches_jwk_thumbprint(kid, x):
+    key = supporter.ISSUER_PUBLIC_KEYS[kid]
+    assert base64.urlsafe_b64encode(key).rstrip(b'=').decode('ascii') == x
+    jwk = json.dumps({'crv': 'Ed25519', 'kty': 'OKP', 'x': x},
+                     sort_keys=True, separators=(',', ':'))
+    expected_kid = base64.urlsafe_b64encode(hashlib.sha256(jwk.encode()).digest()).rstrip(b'=').decode()
+    assert expected_kid == kid
 
 
 @pytest.mark.asyncio
