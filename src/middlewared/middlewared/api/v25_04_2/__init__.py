@@ -1,4 +1,5 @@
 # AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=truenas-middleware
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
@@ -29,6 +30,7 @@ from .disk import *  # noqa
 from .docker import *  # noqa
 from .docker_network import *  # noqa
 from .enclosure_label import *  # noqa
+from .enclosure_set_slot_status import *  # noqa
 from .fc import *  # noqa
 from .fc_host import *  # noqa
 from .fcport import *  # noqa

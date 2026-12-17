@@ -1,4 +1,5 @@
 # AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=AGPL-3.0-or-later
 # AI-NOTICE:Project=genasis
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
@@ -99,21 +100,6 @@ class TrueNASService(Service):
     @job()
     async def set_production(self, job, production, attach_debug):
         """
-        Sets system production state and optionally sends initial debug.
+        Sets the local production marker. The legacy debug argument is ignored.
         """
-        was_production = await self.is_production()
         await self.middleware.call('keyvalue.set', 'truenas:production', production)
-
-        if not was_production and production:
-            serial = (await self.middleware.call('system.dmidecode_info'))["system-serial-number"]
-            return await job.wrap(await self.middleware.call('support.new_ticket', {
-                "title": f"System has been just put into production ({serial})",
-                "body": "This system has been just put into production",
-                "attach_debug": attach_debug,
-                "category": "Installation/Setup",
-                "criticality": "Inquiry",
-                "environment": "Production",
-                "name": "Automatic Alert",
-                "email": "auto-support@ixsystems.com",
-                "phone": "-",
-            }))

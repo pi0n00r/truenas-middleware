@@ -1,4 +1,5 @@
 # AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=genasis
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
@@ -8,6 +9,7 @@ from middlewared.api import api_method
 from middlewared.api.current import DockerBackupToPoolArgs, DockerBackupToPoolResult
 from middlewared.service import CallError, job, Service, ValidationErrors
 
+from .state_utils import Status
 from .utils import applications_ds_name
 
 BACKUP_SOURCE_PROPERTY = 'org.genasis:apps-backup-source'
@@ -23,7 +25,7 @@ class DockerService(Service):
         audit_extended=lambda target_pool: target_pool,
         roles=['DOCKER_WRITE'],
     )
-    @job(lock='docker_backup_to_pool')
+    @job(lock='docker_update')
     async def backup_to_pool(self, job, target_pool):
         """Copy Apps to another pool, incrementally refreshing a prior copy."""
         config = await self.middleware.call('docker.config')
@@ -58,16 +60,29 @@ class DockerService(Service):
         was_running = service['state'] == 'RUNNING'
         job.set_progress(10, 'Taking a consistent Apps snapshot')
         if was_running:
-            await self.middleware.call('service.stop', 'docker')
+            if not await self.middleware.call('service.stop', 'docker'):
+                running = await self.middleware.call('service.started', 'docker')
+                await self.middleware.call('docker.state.set_status',
+                                           Status.RUNNING.value if running else Status.FAILED.value)
+                raise CallError('Could not stop Docker for a consistent Apps snapshot')
+        snapshot_error = None
         try:
             snapshot = await self.middleware.call('zfs.snapshot.create', {
                 'dataset': source_dataset,
                 'naming_schema': schema,
                 'recursive': True,
             })
+        except Exception as error:
+            snapshot_error = error
+            raise
         finally:
             if was_running:
-                await self.middleware.call('service.start', 'docker')
+                if not await self.middleware.call('service.start', 'docker'):
+                    if snapshot_error is not None:
+                        raise CallError(
+                            f'Apps snapshot failed: {snapshot_error}; Docker also failed to restart'
+                        ) from snapshot_error
+                    raise CallError('Apps snapshot completed, but Docker failed to restart')
 
         job.set_progress(45, 'Copying Apps dataset to target pool')
         replication = await self.middleware.call('replication.run_onetime', {
@@ -84,13 +99,23 @@ class DockerService(Service):
             'only_from_scratch': not bool(existing_target),
             'mount': False,
         })
-        await replication.wait()
-        if replication.error:
+        try:
+            await replication.wait()
+            if replication.error:
+                raise CallError(
+                    f'Apps pool copy failed; source remains active and snapshot {snapshot["id"]!r} is retained: '
+                    f'{replication.error}'
+                )
+            await self.middleware.call('zfs.dataset.update', target_dataset, {
+                'properties': {BACKUP_SOURCE_PROPERTY: {'value': source_pool}},
+            })
+        except Exception as error:
+            # Replication creates the target itself. A different replication may
+            # have won the race after our initial query, so ownership is unknown.
+            # Leave that dataset intact for inspection rather than delete data
+            # this job did not prove it created.
             raise CallError(
-                f'Apps pool copy failed; source remains active and snapshot {snapshot["id"]!r} is retained: '
-                f'{replication.error}'
-            )
-        await self.middleware.call('zfs.dataset.update', target_dataset, {
-            'properties': {BACKUP_SOURCE_PROPERTY: {'value': source_pool}},
-        })
+                f'Apps copy failed: {error}. Source and snapshot remain; inspect '
+                f'{target_dataset!r} before retrying.'
+            ) from error
         job.set_progress(100, 'Apps dataset copied; active pool unchanged')

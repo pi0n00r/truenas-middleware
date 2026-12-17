@@ -23,6 +23,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 #
 # AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=BSD-2-Clause
 # AI-NOTICE:Project=genasis
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
@@ -32,6 +33,7 @@ import asyncio
 import asyncssh
 import contextlib
 import enum
+import errno
 import glob
 import os
 import pathlib
@@ -39,11 +41,12 @@ import shlex
 import tempfile
 
 from middlewared.common.attachment import LockableFSAttachmentDelegate
+from middlewared.plugins.rsync_.nextcloud_acl import nextcloud_rsync_acl_dataset
 from middlewared.plugins.rsync_.utils import get_host_key_file_contents_from_ssh_credentials, quote_extra_args
 from middlewared.schema import accepts, Bool, Cron, Dict, Str, Int, List, Patch, returns
 from middlewared.validators import Range
 from middlewared.service import (
-    CallError, ValidationErrors, job, item_method, private, TaskPathService,
+    CallError, ValidationErrors, job, item_method, pass_app, private, TaskPathService,
 )
 import middlewared.sqlalchemy as sa
 from middlewared.utils import run
@@ -393,6 +396,36 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
 
         return verrors, data
 
+    async def _prepare_nextcloud_acl(self, app, task):
+        """Apply the Nextcloud rsync policy only during an authorized task save."""
+        if not task['enabled'] or task['direction'] != 'PULL':
+            return
+        if not await self.middleware.call('keyvalue.get', 'genasis:nextcloud_profile', False):
+            return
+
+        destination = os.path.normpath(task['path'])
+        if not destination.startswith('/mnt/'):
+            return
+        if os.path.realpath(destination) != destination:
+            raise CallError('Use the canonical dataset path for a Nextcloud rsync destination', errno.EINVAL)
+
+        dataset_id = destination.removeprefix('/mnt/')
+        datasets = await self.middleware.call(
+            'pool.dataset.query', [('id', '=', dataset_id)], {'extra': {'retrieve_children': True, 'flat': False}},
+        )
+        if selected := nextcloud_rsync_acl_dataset(task, datasets):
+            credentials = app.authenticated_credentials if app else None
+            if not credentials or not (
+                credentials.has_role('DATASET_WRITE') or credentials.has_role('FULL_ADMIN')
+            ):
+                raise CallError('Changing the destination ACL policy requires DATASET_WRITE', errno.EACCES)
+            if datasets[0].get('children'):
+                raise CallError(
+                    'The destination has child datasets; review their inherited ACL policy before changing aclmode',
+                    errno.EINVAL,
+                )
+            await self.middleware.call('pool.dataset.update', selected, {'aclmode': 'PASSTHROUGH'})
+
     @accepts(Dict(
         'rsync_task_create',
         Str('path', required=True, max_length=RSYNC_PATH_LIMIT),
@@ -424,7 +457,8 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
         Bool('enabled', default=True),
         register=True,
     ))
-    async def do_create(self, data):
+    @pass_app()
+    async def do_create(self, app, data):
         """
         Create a Rsync Task.
 
@@ -490,6 +524,7 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
         """
         verrors, data = await self.validate_rsync_task(data, 'rsync_task_create')
         verrors.check()
+        await self._prepare_nextcloud_acl(app, data)
 
         Cron.convert_schedule_to_db_format(data)
 
@@ -507,7 +542,8 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
         Int('id', validators=[Range(min_=1)]),
         Patch('rsync_task_create', 'rsync_task_update', ('attr', {'update': True}))
     )
-    async def do_update(self, id_, data):
+    @pass_app()
+    async def do_update(self, app, id_, data):
         """
         Update Rsync Task of `id`.
         """
@@ -525,6 +561,7 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
 
         verrors, new = await self.validate_rsync_task(new, 'rsync_task_update')
         verrors.check()
+        await self._prepare_nextcloud_acl(app, new)
 
         Cron.convert_schedule_to_db_format(new)
 
@@ -549,11 +586,12 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
 
     @private
     @contextlib.contextmanager
-    def commandline(self, id_):
+    def commandline(self, id_, rsync=None):
         """
         Helper method to generate the rsync command avoiding code duplication.
         """
-        rsync = self.middleware.call_sync('rsynctask.get_instance', id_)
+        if rsync is None:
+            rsync = self.middleware.call_sync('rsynctask.get_instance', id_)
         path = shlex.quote(rsync['path'])
 
         with contextlib.ExitStack() as exit_stack:
@@ -654,7 +692,23 @@ class RsyncTaskService(TaskPathService, TaskStateMixin):
             self.middleware.call_sync('rsynctask.generate_locked_alert', id_)
             return
 
-        with self.commandline(id_) as commandline:
+        # Scheduled work never changes dataset policy. A DATASET_WRITE operator
+        # prepares an exact destination when saving the task in Nextcloud mode.
+        if self.middleware.call_sync('keyvalue.get', 'genasis:nextcloud_profile', False):
+            destination = os.path.realpath(rsync['path'])
+            if rsync['direction'] == 'PULL' and destination.startswith('/mnt/'):
+                dataset_id = destination.removeprefix('/mnt/')
+                datasets = self.middleware.call_sync(
+                    'pool.dataset.query', [('id', '=', dataset_id)],
+                    {'extra': {'retrieve_children': False}},
+                )
+                if nextcloud_rsync_acl_dataset(rsync, datasets):
+                    raise CallError(
+                        'The destination ACL policy is RESTRICTED; a dataset administrator must save this rsync task '
+                        'to prepare it for Nextcloud', errno.EACCES,
+                    )
+
+        with self.commandline(id_, rsync) as commandline:
             cp = run_command_with_user_context(
                 commandline, rsync['user'], output=False, callback=lambda v: job.logs_fd.write(v),
             )

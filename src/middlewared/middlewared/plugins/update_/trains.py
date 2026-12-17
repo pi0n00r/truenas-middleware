@@ -1,4 +1,5 @@
 # AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=genasis
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
@@ -35,8 +36,13 @@ class UpdateService(Service):
         if not (server := scale_update_server()):
             return {"status": "UNAVAILABLE"}
 
-        new_manifest = await self.fetch(f"{server}/{train}/manifest.json")
         selected_profile = (await self.middleware.call('datastore.config', 'system.update'))['upd_profile']
+        trains_data = await self.get_trains_data()
+        feed_train = trains_data['trains'].get(train)
+        if not isinstance(feed_train, dict) or not profile_allows(feed_train.get('profile'), selected_profile):
+            return {"status": "UNAVAILABLE"}
+
+        new_manifest = await self.fetch(f"{server}/{train}/manifest.json")
         if not profile_allows(new_manifest.get('profile'), selected_profile):
             return {"status": "UNAVAILABLE"}
         if not can_update(current_version, new_manifest["version"]):
