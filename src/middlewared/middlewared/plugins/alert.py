@@ -1101,7 +1101,7 @@ class AlertServiceService(CRUDService):
                     "enabled": true,
                     "type": "Mail",
                     "attributes": {
-                        "email": "dev@ixsystems.com"
+                        "email": "admin@example.test"
                     },
                     "settings": {
                         "VolumeVersion": "HOURLY"
@@ -1163,7 +1163,7 @@ class AlertServiceService(CRUDService):
                     "enabled": true,
                     "type": "Mail",
                     "attributes": {
-                        "email": "dev@ixsystems.com"
+                        "email": "admin@example.test"
                     },
                     "settings": {}
                 }]
