@@ -181,7 +181,7 @@ class SystemAdvancedService(ConfigService):
 
         with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as f:
             f.write(textwrap.dedent(f"""\
-                menuentry 'TrueNAS' {{
+                menuentry 'geNASis' {{
                     linux /boot/vmlinuz {data['kernel_extra_options']}
                 }}
             """))
