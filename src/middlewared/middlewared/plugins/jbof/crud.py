@@ -2,6 +2,8 @@
 # AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=BSD-2-Clause
 # AI-NOTICE:Project=genasis
+# SPDX-FileCopyrightText: iXsystems Inc. dba TrueNAS
+# SPDX-FileCopyrightText: 2026 Transcend Spectrum Inc.
 
 import asyncio
 import os

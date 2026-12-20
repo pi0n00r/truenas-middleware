@@ -3,6 +3,8 @@
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=truenas-middleware
 # AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
+# SPDX-FileCopyrightText: iXsystems Inc. dba TrueNAS
+# SPDX-FileCopyrightText: 2026 Transcend Spectrum Inc.
 import os.path
 import re
 import subprocess
