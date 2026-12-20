@@ -9,12 +9,13 @@ Priority: optional
 Maintainer: William Grzybowski <william@grzy.org>
 Build-Depends: debhelper-compat (= 12)
 Standards-Version: 4.4.0
-Homepage: http://www.truenas.com
+Homepage: https://github.com/pi0n00r/genasis
 
 Package: truenas-files
 Architecture: any
-Depends: python3-all, libsensors5, snmp-mibs-downloader, ${misc:Depends}, ${shlibs:Depends}
-Description: Extra files for TrueNAS
+# The SNMP agent and bundled MIB do not require the optional non-free MIB downloader.
+Depends: python3-all, libsensors5, ${misc:Depends}, ${shlibs:Depends}
+Description: Extra files for geNASis
  This package is supposed to hold all the extra files required
- to build TrueNAS, including utilities, extra plugins and whatever else
+ to build geNASis, including utilities, extra plugins and whatever else
  the software can relies on.
