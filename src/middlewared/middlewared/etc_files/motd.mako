@@ -1,21 +1,24 @@
+## AI-NOTICE:Schema-Version=0.1
+## AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
+## AI-NOTICE:License=LGPL-3.0-only
+## AI-NOTICE:Project=geNASis
+## AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
 <%
-	buildtime = middleware.call_sync('system.build_time')
-	motd = middleware.call_sync('system.advanced.config')['motd']
+    buildtime = middleware.call_sync('system.build_time')
+    motd = middleware.call_sync('system.advanced.config')['motd']
+    if motd == 'Welcome to TrueNAS':
+        motd = 'Welcome to geNASis'
 %>\
 
-	TrueNAS (c) 2009-${buildtime.year}, iXsystems, Inc. dba TrueNAS
-	All rights reserved.
-	TrueNAS code is released under the LGPLv3 and GPLv3 licenses with some
-	source files copyrighted by (c) iXsystems, Inc. All other components
-	are released under their own respective licenses.
+    geNASis (c) 2026 Transcend Spectrum Inc.
+    Includes software (c) 2009-${buildtime.year} iXsystems, Inc. and other contributors.
+    Components are distributed under their respective licences.
 
-	For more information, documentation, help or support, go here:
-	http://truenas.com
+    Documentation, help and releases:
+    https://github.com/pi0n00r/genasis
 
-Warning: the supported mechanisms for making configuration changes
-are the TrueNAS WebUI, CLI, and API exclusively. ALL OTHERS ARE
-NOT SUPPORTED AND WILL RESULT IN UNDEFINED BEHAVIOR AND MAY
-RESULT IN SYSTEM FAILURE.
+Warning: use the geNASis WebUI, CLI or API to change generated configuration.
+Direct edits to generated files may be overwritten or cause system failure.
 
 % if motd:
 ${motd}
