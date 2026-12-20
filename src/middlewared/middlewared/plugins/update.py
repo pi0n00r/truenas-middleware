@@ -174,12 +174,13 @@ class UpdateService(Service):
             selected = trains_data['trains_redirection'][selected]
         if not trains:
             trains[current_train] = {'description': 'geNASis: manual update files'}
-        if not selected:
+        if selected not in trains:
             selected = current_train if current_train in trains else next(iter(trains))
         return {
             'trains': trains,
             'current': current_train,
             'selected': selected,
+            'feed_configured': has_feed,
         }
 
     @accepts(Str('train', empty=False), roles=['SYSTEM_UPDATE_WRITE'])

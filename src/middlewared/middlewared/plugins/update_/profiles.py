@@ -9,7 +9,7 @@
 PROFILES = {
     'DEVELOPER': ('Developer', 'Development releases that may contain significant defects.'),
     'EARLY_ADOPTER': ('Early Adopter', 'Prerelease functionality for operators accepting workarounds.'),
-    'GENERAL': ('General', 'Field-tested releases for ordinary use.'),
+    'GENERAL': ('General', 'Regular releases for ordinary use.'),
     'MISSION_CRITICAL': ('Mission Critical', 'Infrequent, mature updates for stable installations.'),
 }
 PROFILE_RANK = {name: rank for rank, name in enumerate(PROFILES)}

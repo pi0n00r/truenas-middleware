@@ -79,7 +79,7 @@ class UpdateService(Service):
         if not (server := scale_update_server()):
             return {
                 "current_train": current_train,
-                "trains": {current_train: {"description": "geNASis [release]: manual update files"}},
+                "trains": {current_train: {"description": "Manual update files; no online feed configured"}},
                 "trains_redirection": {},
             }
 
