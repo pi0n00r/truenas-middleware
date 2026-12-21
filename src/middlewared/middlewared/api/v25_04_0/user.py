@@ -237,7 +237,7 @@ class UserSetupLocalAdministratorOptions(BaseModel):
 
 
 class UserSetupLocalAdministratorArgs(BaseModel):
-    username: Literal['root', 'truenas_admin']
+    username: Literal['root', 'truenas_admin', 'genasis_admin']
     password: Secret[str]
     options: UserSetupLocalAdministratorOptions = Field(default=UserSetupLocalAdministratorOptions())
 

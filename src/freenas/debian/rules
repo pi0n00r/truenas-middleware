@@ -1,4 +1,7 @@
 #!/usr/bin/make -f
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Project=genasis
+# AI-NOTICE:Modification=Add geNASis administrative home while retaining legacy account
 #export DH_VERBOSE = 1
 
 %:
@@ -17,6 +20,9 @@ override_dh_auto_install:
 		cp -a root debian/truenas-files/home/truenas_admin; \
 		chmod 700 debian/truenas-files/home/truenas_admin; \
 		chown -R 950:950 debian/truenas-files/home/truenas_admin; \
+		cp -a root debian/truenas-files/home/genasis_admin; \
+		chmod 700 debian/truenas-files/home/genasis_admin; \
+		chown -R 950:950 debian/truenas-files/home/genasis_admin; \
 		cp -a root debian/truenas-files/; \
 		chmod 700 debian/truenas-files/root; \
 		mkdir -p debian/truenas-files/conf/base/etc; \

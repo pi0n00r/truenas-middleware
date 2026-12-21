@@ -28,6 +28,7 @@ CONFIG_FILES = {
     'pwenc_secret': PWENC_FILE_SECRET,
     'admin_authorized_keys': '/home/admin/.ssh/authorized_keys',
     'truenas_admin_authorized_keys': '/home/truenas_admin/.ssh/authorized_keys',
+    'genasis_admin_authorized_keys': '/home/genasis_admin/.ssh/authorized_keys',
     'root_authorized_keys': '/root/.ssh/authorized_keys',
 }
 RE_CONFIG_BACKUP = re.compile(r'.*(\d{4}-\d{2}-\d{2})-(\d+)\.db$')
@@ -35,6 +36,7 @@ UPLOADED_DB_PATH = '/data/uploaded.db'
 PWENC_UPLOADED = '/data/pwenc_secret_uploaded'
 ADMIN_KEYS_UPLOADED = '/data/admin_authorized_keys_uploaded'
 TRUENAS_ADMIN_KEYS_UPLOADED = '/data/truenas_admin_authorized_keys_uploaded'
+GENASIS_ADMIN_KEYS_UPLOADED = '/data/genasis_admin_authorized_keys_uploaded'
 ROOT_KEYS_UPLOADED = '/data/root_authorized_keys_uploaded'
 DATABASE_NAME = os.path.basename(FREENAS_DATABASE)
 PWENC_SECRET_NAME = os.path.basename(PWENC_FILE_SECRET)
@@ -87,6 +89,8 @@ class ConfigService(Service):
                     files['admin_authorized_keys'] = CONFIG_FILES['admin_authorized_keys']
                 if options['root_authorized_keys'] and os.path.exists(CONFIG_FILES['truenas_admin_authorized_keys']):
                     files['truenas_admin_authorized_keys'] = CONFIG_FILES['truenas_admin_authorized_keys']
+                if options['root_authorized_keys'] and os.path.exists(CONFIG_FILES['genasis_admin_authorized_keys']):
+                    files['genasis_admin_authorized_keys'] = CONFIG_FILES['genasis_admin_authorized_keys']
                 if options['root_authorized_keys'] and os.path.exists(CONFIG_FILES['root_authorized_keys']):
                     files['root_authorized_keys'] = CONFIG_FILES['root_authorized_keys']
                 for arcname, path in files.items():
@@ -214,6 +218,10 @@ class ConfigService(Service):
                     shutil.move(abspath, TRUENAS_ADMIN_KEYS_UPLOADED)
                     send_to_remote.append(TRUENAS_ADMIN_KEYS_UPLOADED)
 
+                if i.name == 'genasis_admin_authorized_keys':
+                    shutil.move(abspath, GENASIS_ADMIN_KEYS_UPLOADED)
+                    send_to_remote.append(GENASIS_ADMIN_KEYS_UPLOADED)
+
                 if i.name == 'root_authorized_keys':
                     shutil.move(abspath, ROOT_KEYS_UPLOADED)
                     send_to_remote.append(ROOT_KEYS_UPLOADED)
@@ -338,6 +346,12 @@ def setup(middleware):
         else:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(CONFIG_FILES['truenas_admin_authorized_keys'])
+
+        if os.path.exists(GENASIS_ADMIN_KEYS_UPLOADED):
+            shutil.move(GENASIS_ADMIN_KEYS_UPLOADED, CONFIG_FILES['genasis_admin_authorized_keys'])
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(CONFIG_FILES['genasis_admin_authorized_keys'])
 
         if os.path.exists(ROOT_KEYS_UPLOADED):
             shutil.move(ROOT_KEYS_UPLOADED, CONFIG_FILES['root_authorized_keys'])

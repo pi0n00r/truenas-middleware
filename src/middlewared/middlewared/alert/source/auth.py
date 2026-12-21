@@ -22,7 +22,7 @@ class AdminSessionAlertClass(AlertClass):
         "to the UI / API %(count)d times in the last 24 hours:\n%(sessions)s.\n"
         "To improve security, create one or more administrator accounts with unique "
         "usernames and passwords and disable password access for default "
-        "administrator accounts (**root**, **admin**, or **truenas_admin**)."
+        "administrator accounts."
     )
 
 
@@ -54,7 +54,7 @@ class AdminSessionAlertSource(AlertSource):
             'query-filters': [
                 ['message_timestamp', '>', now - 86400],
                 ['event', '=', 'AUTHENTICATION'],
-                ['username', 'in', ['root', 'admin', 'truenas_admin']],
+                ['username', 'in', ['root', 'admin', 'truenas_admin', 'genasis_admin']],
                 ['success', '=', True]
             ],
             'query-options': {
