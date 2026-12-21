@@ -113,13 +113,15 @@ class NvmetConfig:
             return True
         return False
 
-    def update_attrs(self, path: pathlib.Path, attrs: dict, render_ctx: dict):
-        new_attrs = self.map_attrs(attrs, render_ctx)
+    def update_mapped_attrs(self, path: pathlib.Path, new_attrs: dict):
         for k, v in new_attrs.items():
             p = pathlib.Path(path, k)
             curval = p.read_text().strip()
             if not self.values_match(curval, v):
                 p.write_text(f'{v}\n')
+
+    def update_attrs(self, path: pathlib.Path, attrs: dict, render_ctx: dict):
+        self.update_mapped_attrs(path, self.map_attrs(attrs, render_ctx))
 
 
 class NvmetHostConfig(NvmetConfig):
@@ -188,6 +190,17 @@ class NvmetPortConfig(NvmetConfig):
                     result['param_pi_enable'] = '0' if v in (None, False) else '1'
 
         return result
+
+    def update_attrs(self, path: pathlib.Path, attrs: dict, render_ctx: dict):
+        mapped = self.map_attrs(attrs, render_ctx)
+        if attrs['enabled']:
+            # The kernel resolves -1 to its transport-specific default. Rewriting
+            # that default on a live port fails even when the requested setting
+            # has not changed; active-port edits are already rejected by the API.
+            for key in ('param_inline_data_size', 'param_max_queue_size'):
+                if mapped.get(key) == '-1':
+                    del mapped[key]
+        self.update_mapped_attrs(path, mapped)
 
     def port_ana_path(self, path: pathlib.Path, render_ctx: dict):
         match render_ctx['failover.node']:

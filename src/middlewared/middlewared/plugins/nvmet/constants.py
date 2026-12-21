@@ -10,7 +10,7 @@ NVMET_NODE_A_ANA_GRPID = 2
 NVMET_NODE_B_ANA_GRPID = 3
 ANA_PORT_INDEX_OFFSET = 5000
 
-NVMET_NQN_UUID = 'nqn.2011-06.com.truenas:uuid'
+NVMET_NQN_UUID = 'nqn.2026-12.com.transcendspectrum:genasis:uuid'
 NVMET_SERVICE_NAME = 'nvmet'
 
 NVMET_MAX_NSID = 0xFFFFFFFE

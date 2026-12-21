@@ -1,10 +1,15 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=truenas-middleware
+# AI-NOTICE:Repository=https://github.com/pi0n00r/truenas-middleware
 import filecmp
 import shutil
 import uuid
 import os
 import pathlib
 
-NQN_UUID_PREFIX = 'nqn.2011-06.com.truenas:uuid:'
+NQN_UUID_PREFIX = 'nqn.2026-12.com.transcendspectrum:genasis:uuid:'
 DATA_NVME_PATH = '/data/subsystems/nvme'
 LIVE_NVMENQN_PATH = '/etc/nvme/hostnqn'
 LIVE_NVMEID_PATH = '/etc/nvme/hostid'
