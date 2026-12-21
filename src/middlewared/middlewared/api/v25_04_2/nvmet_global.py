@@ -36,9 +36,9 @@ class NVMetGlobalEntry(BaseModel):
     """
     xport_referral: bool
     """
-    Controls whether cross-port referrals will be generated for ports on this TrueNAS.
+    Controls whether cross-port referrals will be generated for ports on this geNASis system.
 
-    If ANA is active then referrals will always be generated between the peer ports on each TrueNAS controller node.
+    If ANA is active then referrals will always be generated between eligible ports according to ANA state.
     """
 
 
@@ -64,8 +64,8 @@ class NVMetGlobalSessionsItem(BaseModel):
     hostnqn: str
     """ NQN of the connected host. """
     subsys_id: int
-    """ `id` of the subsystem on this TrueNAS that the host is connected to. """
+    """ `id` of the subsystem on this geNASis system that the host is connected to. """
     port_id: int
-    """ `id` of the port on this TrueNAS through which the host is connected. """
+    """ `id` of the port on this geNASis system through which the host is connected. """
     ctrl: int
     """ NVMe controller number. """
