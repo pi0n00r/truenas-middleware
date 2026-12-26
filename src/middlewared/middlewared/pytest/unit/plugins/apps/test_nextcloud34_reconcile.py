@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from middlewared.plugins.apps.nextcloud34_reconcile import (
-    ReconcileIdentityError, generation_digest, require_catalog_identity,
+    ReconcileIdentityError, build_manifest, generation_digest, reconcile_once, require_catalog_identity,
     resolve_custom_apps_host_path, select_nextcloud_container, write_private_receipt,
 )
 
@@ -68,6 +68,116 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ReconcileIdentityError, "indirect"):
                     resolve_custom_apps_host_path(container)
+
+    def test_manifest_uses_recipe_bound_script_and_exact_runtime(self):
+        import hashlib
+        import yaml
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            package = source / "trains/genasis-nextcloud34/nextcloud/1.2.7"
+            package.mkdir(parents=True)
+            (package / "app.yaml").write_text("train: genasis-nextcloud34\n")
+            xml = source / "extras/context_agent/2.13.0/info.xml"
+            xml.parent.mkdir(parents=True)
+            xml.write_text("<info/>")
+            scripts = {}
+            for name in ("reconcile_nc34.py", "provision_apps.py", "provision_context_agent.py"):
+                path = source / name
+                path.write_text("# reviewed " + name + "\n")
+                scripts[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            (source / "app-packages.lock.yaml").write_text(yaml.safe_dump({
+                "context_agent": {"image": "registry/context:2.13.0@sha256:" + "a" * 64},
+            }))
+            image = "registry/nextcloud:34@sha256:" + "b" * 64
+            (source / "deployment.lock.yaml").write_text(yaml.safe_dump({
+                "schema": 1, "status": "selected", "nextcloud": {"image": image},
+                "host_reconciler": {"scripts": scripts},
+                "catalog": {"package_path": "trains/genasis-nextcloud34/nextcloud/1.2.7",
+                            "package_sha256": "c" * 64},
+            }))
+            html = root / "html"
+            (html / "custom_apps").mkdir(parents=True)
+            cache = root / "cache"
+            cache.mkdir()
+            app = self.app()
+            container = app["active_workloads"]["container_details"][0]
+            container["image"] = image
+            container["volume_mounts"] = [{"destination": "/var/www/html", "source": str(html)}]
+            lock_hash = hashlib.sha256((source / "deployment.lock.yaml").read_bytes()).hexdigest()
+            with patch("middlewared.plugins.apps.nextcloud34_reconcile.resolve_custom_apps_host_path", return_value=str(html / "custom_apps")):
+                manifest = build_manifest(app, {"services": {}}, source, cache, lock_hash, require_root=False)
+            self.assertEqual(manifest["app_dir"], str(html / "custom_apps"))
+            self.assertEqual(manifest["common_image_digest"], "b" * 64)
+            self.assertEqual(manifest["generation_sha256"], generation_digest({
+                key: manifest[key] for key in (
+                    "app_name", "train", "chart_version", "deployment_lock_sha256",
+                    "catalog_package_sha256", "config_sha256", "common_image_digest",
+                )
+            }))
+            with self.assertRaisesRegex(ReconcileIdentityError, "reviewed recipe digest"):
+                build_manifest(app, {"services": {}}, source, cache, "0" * 64, require_root=False)
+            (source / "provision_apps.py").write_text("# tampered\n")
+            with self.assertRaisesRegex(ReconcileIdentityError, "reviewed lock"):
+                build_manifest(app, {"services": {}}, source, cache, lock_hash, require_root=False)
+
+    def test_reconcile_persists_pending_and_reconciles_same_generation(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "app-packages.lock.yaml").write_text(
+                "apps:\n  assistant: {version: 3.5.3}\n  calendar: {version: 6.7.2}\n"
+                "  calendar_dashboard: {version: 0.1.0}\n  deck: {version: 1.18.7}\n"
+                "  notify_push: {version: 1.5.1}\n  bridgette: {version: 0.5.3}\n"
+            )
+            receipt = root / "genasis-nextcloud34-reconcile.json"
+            manifest = {"generation_sha256": "a" * 64, "config_sha256": "b" * 64,
+                        "catalog_package_sha256": "c" * 64, "common_image_digest": "d" * 64}
+            expected_apps = {"assistant": "3.5.3", "calendar": "6.7.2",
+                             "calendar_dashboard": "0.1.0", "deck": "1.18.7",
+                             "notify_push": "1.5.1", "bridgette": "0.5.3"}
+            def send(command, **kwargs):
+                self.assertEqual(json.loads(receipt.read_text())["state"], "pending")
+                self.assertEqual(os.stat(receipt).st_mode & 0o777, 0o600)
+                mode = command[-1]
+                result = {"schema": 1, "generation_sha256": manifest["generation_sha256"],
+                          "mode": mode, "nextcloud_version": "34.0.7", "chart_version": "1.2.7",
+                          "config_sha256": manifest["config_sha256"],
+                          "catalog_package_sha256": manifest["catalog_package_sha256"],
+                          "common_image_digest": manifest["common_image_digest"],
+                          "context_agent_network_id": "e" * 64,
+                          "context_agent_version": "2.13.0", "php_apps": expected_apps}
+                return CompletedProcess(command, 0, stdout=json.dumps(result))
+            with patch("middlewared.plugins.apps.nextcloud34_reconcile.build_manifest", return_value=manifest), patch(
+                "middlewared.plugins.apps.nextcloud34_reconcile.subprocess.run", side_effect=send
+            ) as run:
+                first = reconcile_once(self.app(), {}, source, root, receipt, "f" * 64,
+                                       "install_missing", require_root=False)
+                self.assertEqual(first["state"], "qualified")
+                self.assertEqual(run.call_args.args[0][-1], "install_missing")
+                write_private_receipt(receipt, {"state": "pending", "generation": manifest["generation_sha256"]})
+                second = reconcile_once(self.app(), {}, source, root, receipt, "f" * 64,
+                                        "install_missing", require_root=False)
+                self.assertEqual(second["mode"], "verify")
+                self.assertEqual(run.call_args.args[0][-1], "verify")
+                write_private_receipt(receipt, {"state": "failed", "generation": manifest["generation_sha256"]})
+                reconcile_once(self.app(), {}, source, root, receipt, "f" * 64,
+                               "install_missing", require_root=False)
+                self.assertEqual(run.call_args.args[0][-1], "verify")
+                write_private_receipt(receipt, {"state": "pending", "generation": "0" * 64})
+                with self.assertRaisesRegex(ReconcileIdentityError, "unresolved"):
+                    reconcile_once(self.app(), {}, source, root, receipt, "f" * 64,
+                                   "install_missing", require_root=False)
+                self.assertEqual(run.call_count, 3)
+                write_private_receipt(receipt, {"state": "pending", "generation": manifest["generation_sha256"]})
+                with patch("middlewared.plugins.apps.nextcloud34_reconcile.subprocess.run",
+                           side_effect=TimeoutExpired("host", 1)):
+                    with self.assertRaises(TimeoutExpired):
+                        reconcile_once(self.app(), {}, source, root, receipt, "f" * 64,
+                                       "install_missing", require_root=False)
+                self.assertEqual(json.loads(receipt.read_text())["state"], "pending")
 
     def test_generation_and_private_receipt(self):
         identity = {

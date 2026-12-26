@@ -13,6 +13,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import yaml
+
+from .stopped_update import config_digest
 
 
 TRAIN = "genasis-nextcloud34"
@@ -119,3 +127,158 @@ def write_private_receipt(path, receipt):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def build_manifest(app, current_config, source_root, cache_dir, trusted_lock_sha256, require_root=True):
+    """Bind the runtime manifest to the recipe-reviewed lock and host scripts."""
+    require_catalog_identity(app)
+    source_root = Path(source_root)
+    if source_root.is_symlink() or not source_root.is_dir() or source_root.resolve() != source_root:
+        raise ReconcileIdentityError("Pinned NC34 source root is unavailable or indirect")
+    if require_root and (source_root.stat().st_uid != 0 or source_root.stat().st_mode & 0o022):
+        raise ReconcileIdentityError("Pinned NC34 source root is writable outside root")
+    lock_path = source_root / "deployment.lock.yaml"
+    app_lock_path = source_root / "app-packages.lock.yaml"
+    for path in (lock_path, app_lock_path):
+        if not path.is_file() or path.is_symlink() or (require_root and (path.stat().st_uid != 0 or path.stat().st_mode & 0o022)):
+            raise ReconcileIdentityError("Pinned NC34 host source is unavailable or not root-owned")
+    deployment_bytes = lock_path.read_bytes()
+    if hashlib.sha256(deployment_bytes).hexdigest() != trusted_lock_sha256:
+        raise ReconcileIdentityError("NC34 deployment lock differs from the reviewed recipe digest")
+    lock = yaml.safe_load(deployment_bytes)
+    if not isinstance(lock, dict) or lock.get("status") != "selected" or lock.get("schema") != 1:
+        raise ReconcileIdentityError("NC34 deployment lock is not selected")
+    scripts = lock.get("host_reconciler", {}).get("scripts", {})
+    expected_scripts = {"reconcile_nc34.py", "provision_apps.py", "provision_context_agent.py"}
+    if not isinstance(scripts, dict) or set(scripts) != expected_scripts:
+        raise ReconcileIdentityError("NC34 host script inventory differs from the lock")
+    for name, digest in scripts.items():
+        path = source_root / name
+        if (not path.is_file() or path.is_symlink() or
+            (require_root and (path.stat().st_uid != 0 or path.stat().st_mode & 0o022)) or
+            hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise ReconcileIdentityError("NC34 host script differs from the reviewed lock")
+    catalog = lock.get("catalog", {})
+    package_rel = catalog.get("package_path")
+    if package_rel != "trains/genasis-nextcloud34/nextcloud/1.2.7":
+        raise ReconcileIdentityError("NC34 deployment lock selects another catalog package")
+    package_path = source_root / package_rel
+    xml_path = source_root / "extras/context_agent/2.13.0/info.xml"
+    if not package_path.is_dir() or package_path.is_symlink() or not xml_path.is_file() or xml_path.is_symlink():
+        raise ReconcileIdentityError("NC34 catalog or Context Agent source is unavailable")
+    if require_root and (package_path.stat().st_uid != 0 or xml_path.stat().st_uid != 0):
+        raise ReconcileIdentityError("NC34 catalog or Context Agent source is not root-owned")
+    image = lock.get("nextcloud", {}).get("image", "")
+    if "@sha256:" not in image:
+        raise ReconcileIdentityError("NC34 common image lacks an immutable digest")
+    common_digest = image.rsplit("@sha256:", 1)[1]
+    if len(common_digest) != 64 or any(c not in "0123456789abcdef" for c in common_digest):
+        raise ReconcileIdentityError("NC34 common image digest is invalid")
+    container = select_nextcloud_container(app, image)
+    app_dir = resolve_custom_apps_host_path(container)
+    cache_dir = Path(cache_dir)
+    if not cache_dir.is_dir() or cache_dir.is_symlink() or cache_dir.resolve() != cache_dir:
+        raise ReconcileIdentityError("NC34 package cache is unavailable or indirect")
+    context_entry = yaml.safe_load(app_lock_path.read_bytes()).get("context_agent", {})
+    context_image = context_entry.get("image")
+    if not isinstance(context_image, str) or "@sha256:" not in context_image:
+        raise ReconcileIdentityError("NC34 Context Agent image lock is invalid")
+    identity = {
+        "app_name": APP, "train": TRAIN, "chart_version": CHART_VERSION,
+        "deployment_lock_sha256": hashlib.sha256(deployment_bytes).hexdigest(),
+        "catalog_package_sha256": catalog.get("package_sha256"),
+        "config_sha256": config_digest(current_config),
+        "common_image_digest": common_digest,
+    }
+    generation = generation_digest(identity)
+    return {
+        "schema": 1, **identity, "generation_sha256": generation,
+        "deployment_lock_path": str(lock_path),
+        "catalog_package_path": str(package_path),
+        "app_dir": app_dir, "cache_dir": str(cache_dir),
+        "container_id": container["id"],
+        "context_agent_xml_path": str(xml_path),
+        "context_agent_xml_sha256": hashlib.sha256(xml_path.read_bytes()).hexdigest(),
+        "context_agent_image": context_image,
+    }
+
+
+def reconcile_once(app, current_config, source_root, cache_dir, receipt_path, trusted_lock_sha256,
+                   mode, *, timeout=900, require_root=True):
+    """Run one bounded host reconcile, preserving unknown outcomes for exact verification."""
+    if mode not in ("verify", "install_missing", "repair_runtime"):
+        raise ReconcileIdentityError("Unsupported NC34 reconcile mode")
+    manifest = build_manifest(
+        app, current_config, source_root, cache_dir, trusted_lock_sha256, require_root=require_root,
+    )
+    receipt_path = Path(receipt_path)
+    if receipt_path.exists():
+        if receipt_path.is_symlink():
+            raise ReconcileIdentityError("NC34 receipt path is indirect")
+        existing = json.loads(receipt_path.read_text())
+        if existing.get("state") not in ("pending", "qualified", "failed"):
+            raise ReconcileIdentityError("NC34 previous receipt state is invalid")
+        if existing.get("state") in ("pending", "failed"):
+            if existing.get("generation") != manifest["generation_sha256"]:
+                raise ReconcileIdentityError("An earlier NC34 generation is unresolved")
+            # Verify the same generation before any further side effect.
+            mode = "verify"
+    attempt_id = uuid4().hex
+    pending = {
+        "schema": 1, "generation": manifest["generation_sha256"],
+        "state": "pending", "mode": mode, "attempt_id": attempt_id,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    write_private_receipt(receipt_path, pending)
+    manifest_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=receipt_path.parent, prefix=".nextcloud34-manifest-", delete=False) as stream:
+            manifest_path = Path(stream.name)
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        completed = subprocess.run(
+            [sys.executable, "-B", str(Path(source_root) / "reconcile_nc34.py"),
+             "--manifest", str(manifest_path), "--mode", mode],
+            capture_output=True, text=True, check=False, timeout=timeout,
+        )
+        if completed.returncode:
+            write_private_receipt(receipt_path, pending | {
+                "state": "failed", "error_code": "HOST_RECONCILE_FAILED",
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            })
+            raise ReconcileIdentityError("NC34 host reconciliation failed; inspect private local logs")
+        try:
+            result = json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            raise ReconcileIdentityError("NC34 host reconciliation receipt is invalid") from error
+        expected_apps = yaml.safe_load((Path(source_root) / "app-packages.lock.yaml").read_bytes())["apps"]
+        required_apps = ("assistant", "calendar", "calendar_dashboard", "deck", "notify_push", "bridgette")
+        if (not isinstance(result, dict) or result.get("schema") != 1 or
+            result.get("nextcloud_version") != "34.0.7" or
+            result.get("chart_version") != CHART_VERSION or
+            result.get("generation_sha256") != manifest["generation_sha256"] or
+            result.get("mode") != mode or
+            result.get("config_sha256") != manifest["config_sha256"] or
+            result.get("catalog_package_sha256") != manifest["catalog_package_sha256"] or
+            result.get("common_image_digest") != manifest["common_image_digest"] or
+            not isinstance(result.get("context_agent_network_id"), str) or
+            not result["context_agent_network_id"] or
+            result.get("php_apps") != {name: expected_apps[name]["version"] for name in required_apps} or
+            result.get("context_agent_version") != "2.13.0"):
+            raise ReconcileIdentityError("NC34 host reconciliation readback differs from the request")
+        qualified = pending | {
+            "state": "qualified", "finished_at": datetime.now(timezone.utc).isoformat(),
+            "php_apps": result["php_apps"],
+            "context_agent_version": result["context_agent_version"],
+            "context_agent_network_id": result.get("context_agent_network_id"),
+            "catalog_package_sha256": result["catalog_package_sha256"],
+            "config_sha256": result["config_sha256"],
+            "common_image_digest": result["common_image_digest"],
+        }
+        write_private_receipt(receipt_path, qualified)
+        return qualified
+    finally:
+        if manifest_path is not None:
+            manifest_path.unlink(missing_ok=True)
