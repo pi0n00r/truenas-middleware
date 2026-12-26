@@ -41,9 +41,9 @@ def eligible(profile, offer, dismissed, pools, network, catalog_config, catalog_
     return True
 
 
-class Nextcloud34SuggestionAlertClass(AlertClass, DismissableAlertClass):
+class ReviewNextcloud34AlertClass(AlertClass, DismissableAlertClass):
     category = AlertCategory.APPLICATIONS
-    level = AlertLevel.INFO
+    level = AlertLevel.NOTICE
     title = "Nextcloud 34 Is Available for Review"
     text = (
         "This fresh geNASis installation was optimized for Nextcloud. "
@@ -74,5 +74,5 @@ class Nextcloud34SuggestionAlertSource(AlertSource):
         except Exception:
             return []
         if eligible(profile, offer, dismissed, pools, network, catalog_config, catalog_apps, installed):
-            return [Alert(Nextcloud34SuggestionAlertClass, key="fresh-install")]
+            return [Alert(ReviewNextcloud34AlertClass, key="fresh-install")]
         return []
