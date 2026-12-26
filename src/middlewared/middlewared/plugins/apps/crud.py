@@ -19,10 +19,15 @@ from .compose_utils import compose_action
 from .custom_app_utils import validate_payload
 from .ix_apps.lifecycle import add_context_to_values, get_current_app_config, update_app_config
 from .ix_apps.metadata import update_app_metadata, update_app_metadata_for_portals
-from .ix_apps.path import get_app_parent_volume_ds, get_installed_app_path, get_installed_app_version_path
+from .ix_apps.path import (
+    get_app_parent_volume_ds, get_installed_app_path, get_installed_app_version_path,
+    get_installed_app_config_path, get_installed_custom_app_compose_file,
+)
 from .ix_apps.query import list_apps
 from .ix_apps.setup import setup_install_app_dir
-from .stopped_update import config_digest, require_stopped_custom_app
+from .stopped_update import (
+    StoppedUpdateError, config_digest, require_stopped_custom_app, write_stopped_custom_config,
+)
 from .version_utils import get_latest_version_from_app_versions
 
 
@@ -255,8 +260,21 @@ class AppService(CRUDService):
             raise CallError('Desired custom configuration digest does not match', errno=errno.EINVAL)
 
         job.set_progress(25, 'Stopped custom configuration validated')
-        update_app_config(app_name, app['version'], new_values, custom_app=True)
-        job.set_progress(60, 'Stopped custom configuration written; no compose action requested')
+        try:
+            write_stopped_custom_config(
+                get_installed_app_config_path(app_name, app['version']),
+                get_installed_custom_app_compose_file(app_name, app['version']),
+                expected_current_config_sha256, expected_new_config_sha256,
+                lambda: update_app_config(app_name, app['version'], new_values, custom_app=True),
+                lambda: require_stopped_custom_app(
+                    self.get_instance__sync(app_name),
+                    get_current_app_config(app_name, app['version']),
+                    expected_new_config_sha256,
+                ),
+            )
+        except (StoppedUpdateError, ValueError) as e:
+            raise CallError(str(e), errno=errno.EIO) from e
+        job.set_progress(60, 'Stopped custom configuration written and read back; no compose action requested')
         updated = self.get_instance__sync(app_name)
         self.middleware.send_event('app.query', 'CHANGED', id=app_name, fields=updated)
         job.set_progress(100, f'Stopped custom configuration updated for {app_name!r}')
