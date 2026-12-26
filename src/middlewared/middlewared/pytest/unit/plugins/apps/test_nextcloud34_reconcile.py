@@ -18,8 +18,8 @@ from middlewared.plugins.apps.nextcloud34_reconcile import (
 class Nextcloud34ReconcileTests(unittest.TestCase):
     def app(self):
         return {
-            "id": "nextcloud", "custom_app": False, "version": "1.2.7", "state": "RUNNING",
-            "metadata": {"name": "nextcloud", "train": "genasis-nextcloud34", "version": "1.2.7"},
+            "id": "nextcloud", "custom_app": False, "version": "1.2.8", "state": "RUNNING",
+            "metadata": {"name": "genasis-nextcloud34", "train": "stable", "version": "1.2.8"},
             "active_workloads": {"container_details": [
                 {"id": "a" * 64, "service_name": "nextcloud", "state": "running",
                  "image": "example@sha256:123", "volume_mounts": []},
@@ -42,12 +42,16 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
 
     def test_only_exact_catalog_identity_passes(self):
         require_catalog_identity(self.app())
-        for change in ({"custom_app": True}, {"version": "1.2.8"}, {"state": "STOPPED"}):
+        for change in ({"custom_app": True}, {"version": "1.2.7"}, {"state": "STOPPED"}):
             app = self.app() | change
             with self.assertRaises(ReconcileIdentityError):
                 require_catalog_identity(app)
         app = self.app()
-        app["metadata"]["train"] = "stable"
+        app["metadata"]["train"] = "community"
+        with self.assertRaises(ReconcileIdentityError):
+            require_catalog_identity(app)
+        app = self.app()
+        app["metadata"]["name"] = "nextcloud"
         with self.assertRaises(ReconcileIdentityError):
             require_catalog_identity(app)
 
@@ -89,9 +93,9 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source"
-            package = source / "trains/genasis-nextcloud34/nextcloud/1.2.7"
+            package = source / "trains/stable/genasis-nextcloud34/1.2.8"
             package.mkdir(parents=True)
-            (package / "app.yaml").write_text("train: genasis-nextcloud34\n")
+            (package / "app.yaml").write_text("train: stable\n")
             xml = source / "extras/context_agent/2.13.0/info.xml"
             xml.parent.mkdir(parents=True)
             xml.write_text("<info/>")
@@ -107,7 +111,7 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
             (source / "deployment.lock.yaml").write_text(yaml.safe_dump({
                 "schema": 1, "status": "selected", "nextcloud": {"image": image},
                 "host_reconciler": {"scripts": scripts},
-                "catalog": {"package_path": "trains/genasis-nextcloud34/nextcloud/1.2.7",
+                "catalog": {"package_path": "trains/stable/genasis-nextcloud34/1.2.8",
                             "package_sha256": "c" * 64},
             }))
             html = root / "html"
@@ -158,7 +162,7 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
                 self.assertEqual(os.stat(receipt).st_mode & 0o777, 0o600)
                 mode = command[-1]
                 result = {"schema": 1, "generation_sha256": manifest["generation_sha256"],
-                          "mode": mode, "nextcloud_version": "34.0.7", "chart_version": "1.2.7",
+                          "mode": mode, "nextcloud_version": "34.0.7", "chart_version": "1.2.8",
                           "configured_image": manifest["configured_image"],
                           "dockerfile_sha256": None, "container_image_id": "sha256:" + "e" * 64,
                           "config_sha256": manifest["config_sha256"],
@@ -198,7 +202,7 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
 
     def test_generation_and_private_receipt(self):
         identity = {
-            "app_name": "nextcloud", "train": "genasis-nextcloud34", "chart_version": "1.2.7",
+            "app_name": "nextcloud", "train": "stable", "chart_version": "1.2.8",
             "deployment_lock_sha256": "a" * 64, "catalog_package_sha256": "b" * 64,
             "config_sha256": "c" * 64, "common_image_digest": "d" * 64,
         }

@@ -2,7 +2,7 @@
 # AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=genasis
-"""Fail-closed identity and durable receipt helpers for the opt-in NC34 train.
+"""Fail-closed identity and durable receipt helpers for the NC34 stable package.
 
 The host provisioner and lifecycle caller are separate, reviewed components. This
 module does not register an ExApp or invoke Docker by itself.
@@ -24,9 +24,10 @@ import yaml
 from .stopped_update import config_digest
 
 
-TRAIN = "genasis-nextcloud34"
+TRAIN = "stable"
+PACKAGE = "genasis-nextcloud34"
 APP = "nextcloud"
-CHART_VERSION = "1.2.7"
+CHART_VERSION = "1.2.8"
 HTML_ROOT = "/var/www/html"
 CUSTOM_APPS = f"{HTML_ROOT}/custom_apps"
 RECEIPT_NAME = "genasis-nextcloud34-reconcile.json"
@@ -41,7 +42,7 @@ def require_catalog_identity(app):
     if (
         app.get("id") != APP or app.get("custom_app") is not False or
         app.get("version") != CHART_VERSION or not isinstance(metadata, dict) or
-        metadata.get("name") != APP or metadata.get("train") != TRAIN or
+        metadata.get("name") != PACKAGE or metadata.get("train") != TRAIN or
         metadata.get("version") != CHART_VERSION
     ):
         raise ReconcileIdentityError("Installed application is not the pinned geNASis NC34 catalog package")
@@ -51,7 +52,7 @@ def require_catalog_identity(app):
 
 
 def expected_runtime_image(config, locked_image):
-    """Reproduce the pinned chart 1.2.7 OCR builder image identity."""
+    """Reproduce the pinned chart 1.2.8 OCR builder image identity."""
     try:
         languages = config["nextcloud"]["build"]["tesseract_languages"]
     except (KeyError, TypeError) as error:
@@ -185,7 +186,7 @@ def build_manifest(app, current_config, source_root, cache_dir, trusted_lock_sha
             raise ReconcileIdentityError("NC34 host script differs from the reviewed lock")
     catalog = lock.get("catalog", {})
     package_rel = catalog.get("package_path")
-    if package_rel != "trains/genasis-nextcloud34/nextcloud/1.2.7":
+    if package_rel != "trains/stable/genasis-nextcloud34/1.2.8":
         raise ReconcileIdentityError("NC34 deployment lock selects another catalog package")
     package_path = source_root / package_rel
     xml_path = source_root / "extras/context_agent/2.13.0/info.xml"
