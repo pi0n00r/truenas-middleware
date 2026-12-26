@@ -1,0 +1,98 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=genasis
+import hashlib
+from copy import deepcopy
+import unittest
+
+from middlewared.plugins.apps.nextcloud34_conversion import ConversionRecoveryError, verify_conversion_recovery
+from middlewared.plugins.apps.stopped_update import config_digest
+
+
+class ConversionRecoveryTests(unittest.TestCase):
+    def fixture(self):
+        app = {'id': 'nextcloud', 'custom_app': True, 'state': 'STOPPED', 'version': '1.0.0'}
+        config = {'services': {
+            'nextcloud': {'image': 'registry/nextcloud@sha256:' + 'a' * 64},
+            'redis': {'image': 'registry/redis@sha256:' + 'b' * 64},
+        }}
+        metadata = b'custom_app: true\nversion: 1.0.0\n'
+        mounts = {
+            'bind:/mnt/saffron/users': {'requires_backup': True, 'dataset': 'saffron/users',
+                                        'source_path': '/mnt/saffron/users'},
+            'volume:redis-data': {'requires_backup': True, 'dataset': 'radish/ix-apps/redis',
+                                  'source_path': '/mnt/radish/ix-apps/redis'},
+        }
+        volumes = {name: 'radish/ix-apps/app_mounts/nextcloud/' + name for name in (
+            'data', 'postgres_data', 'harp-certs', 'talk-recording-data', 'html',
+        )}
+        datasets = set(volumes.values()) | {m['dataset'] for m in mounts.values()}
+        snapshots = sorted(dataset + '@nc34-20261226' for dataset in datasets)
+        guids = {snapshot: str(12345 + index) for index, snapshot in enumerate(snapshots)}
+        images = {name: {'reference': service['image'], 'image_id': 'sha256:' + ('c' if name == 'nextcloud' else 'd') * 64}
+                  for name, service in config['services'].items()}
+        report = {
+            'schema': 2, 'app_name': 'nextcloud', 'app_state': 'STOPPED', 'old_version': '1.0.0',
+            'config_sha256': config_digest(config), 'rollback_config_sha256': config_digest(config),
+            'metadata_sha256': hashlib.sha256(metadata).hexdigest(),
+            'rollback_metadata_sha256': hashlib.sha256(metadata).hexdigest(),
+            'mounts': deepcopy(mounts), 'ix_volumes': deepcopy(volumes), 'snapshots': list(snapshots), 'snapshot_guids': dict(guids),
+            'old_images': deepcopy(images),
+        }
+        return [app, config, metadata, config, metadata, report, mounts, volumes, guids,
+                {name: item['image_id'] for name, item in images.items()}]
+
+    def test_exact_complete_recovery_passes(self):
+        self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
+
+    def test_inactive_volume_cannot_be_omitted(self):
+        args = self.fixture()
+        del args[5]['ix_volumes']['talk-recording-data']
+        with self.assertRaisesRegex(ConversionRecoveryError, 'ix-volume'):
+            verify_conversion_recovery(*args)
+
+    def test_changed_metadata_or_rollback_is_rejected(self):
+        args = self.fixture()
+        args[2] = b'custom_app: false\n'
+        with self.assertRaisesRegex(ConversionRecoveryError, 'metadata'):
+            verify_conversion_recovery(*args)
+        args = self.fixture()
+        args[3] = {'services': {}}
+        with self.assertRaisesRegex(ConversionRecoveryError, 'rollback'):
+            verify_conversion_recovery(*args)
+
+    def test_snapshot_guid_or_coverage_change_is_rejected(self):
+        args = self.fixture()
+        first = args[5]['snapshots'][0]
+        args[8][first] = '99999'
+        with self.assertRaisesRegex(ConversionRecoveryError, 'GUID'):
+            verify_conversion_recovery(*args)
+        args = self.fixture()
+        args[5]['snapshots'].pop()
+        with self.assertRaisesRegex(ConversionRecoveryError, 'snapshot set'):
+            verify_conversion_recovery(*args)
+
+    def test_retained_image_changed_or_missing_is_rejected(self):
+        args = self.fixture()
+        args[9]['redis'] = 'sha256:' + 'e' * 64
+        with self.assertRaisesRegex(ConversionRecoveryError, 'image bytes'):
+            verify_conversion_recovery(*args)
+        args = self.fixture()
+        del args[5]['old_images']['redis']
+        with self.assertRaisesRegex(ConversionRecoveryError, 'image inventory'):
+            verify_conversion_recovery(*args)
+
+    def test_running_or_different_instance_is_rejected(self):
+        args = self.fixture()
+        args[0]['state'] = 'RUNNING'
+        with self.assertRaisesRegex(ConversionRecoveryError, 'stopped'):
+            verify_conversion_recovery(*args)
+        args = self.fixture()
+        args[0]['id'] = 'other'
+        with self.assertRaisesRegex(ConversionRecoveryError, 'nextcloud'):
+            verify_conversion_recovery(*args)
+
+
+if __name__ == '__main__':
+    unittest.main()

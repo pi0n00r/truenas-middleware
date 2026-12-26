@@ -1,0 +1,118 @@
+# AI-NOTICE:Schema-Version=0.1
+# AI-NOTICE:Copyright-Holder=Transcend Spectrum Inc.
+# AI-NOTICE:License=LGPL-3.0-only
+# AI-NOTICE:Project=genasis
+"""Read-only, exact-state recovery gate for a stopped custom NC34 conversion.
+
+The caller must collect live mount, ix-volume, snapshot GUID and retained-image
+readbacks under the per-app mutation lock. This module performs no conversion.
+"""
+
+import hashlib
+import json
+import re
+
+from .stopped_update import config_digest
+
+
+class ConversionRecoveryError(ValueError):
+    pass
+
+
+def _digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def _fail(message):
+    raise ConversionRecoveryError(message)
+
+
+def verify_conversion_recovery(
+    app, config, metadata_bytes, rollback_config, rollback_metadata_bytes,
+    report, current_mounts, ix_volumes, live_snapshot_guids, live_image_ids,
+):
+    """Return an identity digest only when every old-state recovery input matches.
+
+    ``ix_volumes`` maps every app.ix_volume.query name to its exact ZFS dataset.
+    It includes inactive volumes. The caller independently derives that dataset
+    from docker.config and checks it exists; it must not trust report paths.
+    """
+    if (not isinstance(app, dict) or app.get('id') != 'nextcloud' or
+        app.get('custom_app') is not True or app.get('state') != 'STOPPED'):
+        _fail('Conversion requires the stopped custom nextcloud instance')
+    if not isinstance(config, dict) or not isinstance(config.get('services'), dict):
+        _fail('Old custom Compose is unavailable')
+    if (not isinstance(report, dict) or report.get('schema') != 2 or
+        report.get('app_name') != 'nextcloud' or report.get('app_state') != 'STOPPED'):
+        _fail('Conversion recovery report has the wrong identity')
+    if report.get('old_version') != app.get('version'):
+        _fail('Old app version changed since recovery preparation')
+    if (report.get('config_sha256') != config_digest(config) or
+        rollback_config != config or
+        report.get('rollback_config_sha256') != config_digest(rollback_config)):
+        _fail('Old Compose or rollback configuration changed')
+    if (not isinstance(metadata_bytes, bytes) or not isinstance(rollback_metadata_bytes, bytes) or
+        rollback_metadata_bytes != metadata_bytes or
+        report.get('metadata_sha256') != _digest(metadata_bytes) or
+        report.get('rollback_metadata_sha256') != _digest(rollback_metadata_bytes)):
+        _fail('Old app metadata or rollback metadata changed')
+    if not isinstance(current_mounts, dict) or report.get('mounts') != current_mounts:
+        _fail('Active mount inventory changed since recovery preparation')
+    if not isinstance(ix_volumes, dict) or not ix_volumes or report.get('ix_volumes') != ix_volumes:
+        _fail('Complete app-owned ix-volume inventory changed')
+    for name, dataset in ix_volumes.items():
+        if (not isinstance(name, str) or not name or '/' in name or
+            not isinstance(dataset, str) or not dataset or '@' in dataset):
+            _fail('App-owned ix-volume identity is invalid')
+
+    datasets = set(ix_volumes.values())
+    for identity, mount in current_mounts.items():
+        if not isinstance(identity, str) or not isinstance(mount, dict):
+            _fail('Active mount record is invalid')
+        if mount.get('requires_backup') is True:
+            dataset = mount.get('dataset')
+            if not isinstance(dataset, str) or not dataset or '@' in dataset:
+                _fail('Backed mount has no ZFS dataset')
+            datasets.add(dataset)
+        elif mount.get('requires_backup') is not False:
+            _fail('Mount backup requirement is unknown')
+    snapshots = report.get('snapshots')
+    saved_guids = report.get('snapshot_guids')
+    if (not isinstance(snapshots, list) or not all(isinstance(s, str) for s in snapshots) or
+        not isinstance(saved_guids, dict) or not isinstance(live_snapshot_guids, dict) or
+        len(snapshots) != len(datasets) or len(set(snapshots)) != len(snapshots) or
+        set(saved_guids) != set(snapshots) or set(live_snapshot_guids) != set(snapshots)):
+        _fail('Recovery snapshot set does not cover every dataset')
+    if snapshots != sorted(snapshots):
+        _fail('Recovery snapshot list is not canonical')
+    for snapshot in snapshots:
+        dataset, separator, name = snapshot.partition('@') if isinstance(snapshot, str) else ('', '', '')
+        if separator != '@' or dataset not in datasets or not name:
+            _fail('Recovery snapshot has the wrong dataset')
+        saved = saved_guids[snapshot]
+        live = live_snapshot_guids[snapshot]
+        if (not isinstance(saved, str) or not re.fullmatch(r'[0-9]+', saved) or
+            int(saved) == 0 or saved != live):
+            _fail('Recovery snapshot GUID changed')
+    if {snapshot.split('@', 1)[0] for snapshot in snapshots} != datasets:
+        _fail('Recovery snapshot dataset coverage differs')
+
+    expected_images = {}
+    for name, service in config['services'].items():
+        if not isinstance(name, str) or not isinstance(service, dict) or not isinstance(service.get('image'), str):
+            _fail('Old service lacks a retained image reference')
+        expected_images[name] = service['image']
+    retained = report.get('old_images')
+    if (not isinstance(retained, dict) or not isinstance(live_image_ids, dict) or
+        set(retained) != set(expected_images) or set(live_image_ids) != set(retained)):
+        _fail('Retained old image inventory is incomplete')
+    for name, reference in expected_images.items():
+        record = retained[name]
+        if not isinstance(record, dict) or record.get('reference') != reference:
+            _fail('Retained old image reference changed')
+        image_id = record.get('image_id')
+        if (not isinstance(image_id, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id) or
+            live_image_ids[name] != image_id):
+            _fail('Retained old image bytes are unavailable')
+
+    return _digest(json.dumps(report, sort_keys=True, separators=(',', ':')).encode())
