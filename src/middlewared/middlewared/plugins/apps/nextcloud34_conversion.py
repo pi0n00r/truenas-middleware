@@ -75,6 +75,68 @@ def read_reviewed_prestate(trusted_sha256, *, custody_root=REVIEWED_PRESTATE_ROO
             os.close(directory_fd)
 
 
+def read_private_conversion_bytes(name, *, custody_root=REVIEWED_PRESTATE_ROOT, trusted_uid=0):
+    """Read only one fixed root-owned recovery artifact from the private directory."""
+    allowed = {'recovery-report.json', 'rollback-config.json', 'rollback-metadata.yaml'}
+    if name not in allowed:
+        _fail('Unsupported conversion custody artifact')
+    directory_fd = None
+    file_fd = None
+    try:
+        directory_fd = os.open(custody_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        directory_stat = os.fstat(directory_fd)
+        if directory_stat.st_uid != trusted_uid or directory_stat.st_mode & 0o077:
+            _fail('Conversion custody directory is not private')
+        file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+        file_stat = os.fstat(file_fd)
+        if (not stat.S_ISREG(file_stat.st_mode) or file_stat.st_uid != trusted_uid or
+            stat.S_IMODE(file_stat.st_mode) != 0o400 or file_stat.st_size > 1024 * 1024):
+            _fail('Conversion custody artifact is not an immutable private regular file')
+        with os.fdopen(file_fd, 'rb', closefd=False) as stream:
+            payload = stream.read(1024 * 1024 + 1)
+        if len(payload) != file_stat.st_size:
+            _fail('Conversion custody artifact changed during read')
+        return payload
+    except OSError as error:
+        raise ConversionRecoveryError('Conversion custody read failed') from error
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
+
+
+def _canonical_json_object(payload):
+    try:
+        value = json.loads(payload, object_pairs_hook=_unique_object)
+        if not isinstance(value, dict) or json.dumps(value, sort_keys=True, separators=(',', ':')).encode() != payload:
+            _fail('Conversion custody JSON is not a canonical object')
+        return value
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ConversionRecoveryError('Conversion custody JSON is invalid') from error
+
+
+def read_conversion_custody(trusted_sha256, *, custody_root=REVIEWED_PRESTATE_ROOT, trusted_uid=0):
+    """Read fixed recovery artifacts against an independently approved pre-state hash.
+
+    The caller must obtain ``trusted_sha256`` from an immutable approval source
+    outside this recovery directory. No artifact here may approve itself.
+    """
+    reviewed = read_reviewed_prestate(
+        trusted_sha256, custody_root=custody_root, trusted_uid=trusted_uid,
+    )
+    report = _canonical_json_object(read_private_conversion_bytes(
+        'recovery-report.json', custody_root=custody_root, trusted_uid=trusted_uid,
+    ))
+    rollback_config = _canonical_json_object(read_private_conversion_bytes(
+        'rollback-config.json', custody_root=custody_root, trusted_uid=trusted_uid,
+    ))
+    rollback_metadata = read_private_conversion_bytes(
+        'rollback-metadata.yaml', custody_root=custody_root, trusted_uid=trusted_uid,
+    )
+    return reviewed, report, rollback_config, rollback_metadata
+
+
 def _digest(value):
     return hashlib.sha256(value).hexdigest()
 

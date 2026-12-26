@@ -11,7 +11,8 @@ from copy import deepcopy
 import unittest
 
 from middlewared.plugins.apps.nextcloud34_conversion import (
-    ConversionRecoveryError, read_reviewed_prestate, verify_conversion_recovery,
+    ConversionRecoveryError, read_conversion_custody, read_private_conversion_bytes,
+    read_reviewed_prestate, verify_conversion_recovery,
 )
 from middlewared.plugins.apps.stopped_update import config_digest
 
@@ -89,6 +90,43 @@ class ConversionRecoveryTests(unittest.TestCase):
             path.chmod(0o400)
             with self.assertRaisesRegex(ConversionRecoveryError, 'duplicate keys'):
                 read_reviewed_prestate(digest, custody_root=root, trusted_uid=os.getuid())
+
+    def test_conversion_custody_requires_external_digest_and_private_fixed_files(self):
+        record = self.fixture()[-1]
+        payload = json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                digest + '.json': payload,
+                'recovery-report.json': b'{"schema":2}',
+                'rollback-config.json': b'{"services":{}}',
+                'rollback-metadata.yaml': b'custom_app: true\n',
+            }
+            for name, value in files.items():
+                path = root / name
+                path.write_bytes(value)
+                path.chmod(0o400)
+            self.assertEqual(
+                read_conversion_custody(digest, custody_root=root, trusted_uid=os.getuid()),
+                (record, {'schema': 2}, {'services': {}}, b'custom_app: true\n'),
+            )
+            with self.assertRaisesRegex(ConversionRecoveryError, 'custody read failed'):
+                read_conversion_custody('0' * 64, custody_root=root, trusted_uid=os.getuid())
+            with self.assertRaisesRegex(ConversionRecoveryError, 'Unsupported'):
+                read_private_conversion_bytes('approved.sha256', custody_root=root, trusted_uid=os.getuid())
+            path = root / 'recovery-report.json'
+            path.chmod(0o600)
+            with self.assertRaisesRegex(ConversionRecoveryError, 'private regular file'):
+                read_conversion_custody(digest, custody_root=root, trusted_uid=os.getuid())
+            path.write_bytes(b'{"schema":2,"schema":2}')
+            path.chmod(0o400)
+            with self.assertRaisesRegex(ConversionRecoveryError, 'duplicate keys'):
+                read_conversion_custody(digest, custody_root=root, trusted_uid=os.getuid())
+            path.unlink()
+            path.symlink_to(root / 'rollback-config.json')
+            with self.assertRaisesRegex(ConversionRecoveryError, 'custody read failed'):
+                read_conversion_custody(digest, custody_root=root, trusted_uid=os.getuid())
 
     def test_exact_complete_recovery_passes(self):
         self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
