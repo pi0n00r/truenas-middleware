@@ -10,13 +10,68 @@ readbacks under the per-app mutation lock. This module performs no conversion.
 
 import hashlib
 import json
+import os
 import re
+import stat
+from pathlib import Path
 
 from .stopped_update import config_digest
 
 
 class ConversionRecoveryError(ValueError):
     pass
+
+
+REVIEWED_PRESTATE_ROOT = Path('/var/lib/genasis/nextcloud34/conversion')
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ConversionRecoveryError('Reviewed pre-state JSON has duplicate keys')
+        result[key] = value
+    return result
+
+
+def read_reviewed_prestate(trusted_sha256, *, custody_root=REVIEWED_PRESTATE_ROOT, trusted_uid=0):
+    """Read an exact approved record from a fixed private custody directory.
+
+    The locked middleware caller supplies the independently approved digest.
+    The filename is derived from that digest; no caller-supplied path is used.
+    """
+    if not isinstance(trusted_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', trusted_sha256):
+        _fail('Reviewed pre-state digest is invalid')
+    directory_fd = None
+    file_fd = None
+    try:
+        directory_fd = os.open(custody_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        directory_stat = os.fstat(directory_fd)
+        if directory_stat.st_uid != trusted_uid or directory_stat.st_mode & 0o077:
+            _fail('Reviewed pre-state custody directory is not private')
+        file_fd = os.open(
+            trusted_sha256 + '.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd,
+        )
+        file_stat = os.fstat(file_fd)
+        if (not stat.S_ISREG(file_stat.st_mode) or file_stat.st_uid != trusted_uid or
+            stat.S_IMODE(file_stat.st_mode) != 0o400 or file_stat.st_size > 1024 * 1024):
+            _fail('Reviewed pre-state file is not an immutable private regular file')
+        with os.fdopen(file_fd, 'rb', closefd=False) as stream:
+            payload = stream.read(1024 * 1024 + 1)
+        if len(payload) != file_stat.st_size or _digest(payload) != trusted_sha256:
+            _fail('Reviewed pre-state bytes differ from approved digest')
+        record = json.loads(payload, object_pairs_hook=_unique_object)
+        canonical = json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+        if canonical != payload:
+            _fail('Reviewed pre-state JSON is not canonical')
+        return record
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ConversionRecoveryError('Reviewed pre-state custody read failed') from error
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
 
 
 def _digest(value):

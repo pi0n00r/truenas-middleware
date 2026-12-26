@@ -4,10 +4,15 @@
 # AI-NOTICE:Project=genasis
 import hashlib
 import json
+import os
+from pathlib import Path
+import tempfile
 from copy import deepcopy
 import unittest
 
-from middlewared.plugins.apps.nextcloud34_conversion import ConversionRecoveryError, verify_conversion_recovery
+from middlewared.plugins.apps.nextcloud34_conversion import (
+    ConversionRecoveryError, read_reviewed_prestate, verify_conversion_recovery,
+)
 from middlewared.plugins.apps.stopped_update import config_digest
 
 
@@ -55,6 +60,35 @@ class ConversionRecoveryTests(unittest.TestCase):
         return [app, config, metadata, config, metadata, report, mounts, volumes, guids,
                 {name: item['image_id'] for name, item in images.items()},
                 reviewed_prestate]
+
+    def test_reviewed_prestate_custody_is_exact_and_private(self):
+        record = self.fixture()[-1]
+        payload = json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / (digest + '.json')
+            path.write_bytes(payload)
+            path.chmod(0o400)
+            self.assertEqual(read_reviewed_prestate(digest, custody_root=root, trusted_uid=os.getuid()), record)
+            path.chmod(0o600)
+            with self.assertRaisesRegex(ConversionRecoveryError, 'private regular file'):
+                read_reviewed_prestate(digest, custody_root=root, trusted_uid=os.getuid())
+            path.unlink()
+            path.symlink_to(root / 'elsewhere')
+            with self.assertRaisesRegex(ConversionRecoveryError, 'custody read failed'):
+                read_reviewed_prestate(digest, custody_root=root, trusted_uid=os.getuid())
+
+    def test_reviewed_prestate_duplicate_keys_are_rejected(self):
+        payload = b'{"schema":1,"schema":1}'
+        digest = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / (digest + '.json')
+            path.write_bytes(payload)
+            path.chmod(0o400)
+            with self.assertRaisesRegex(ConversionRecoveryError, 'duplicate keys'):
+                read_reviewed_prestate(digest, custody_root=root, trusted_uid=os.getuid())
 
     def test_exact_complete_recovery_passes(self):
         self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
