@@ -230,7 +230,38 @@ def read_live_snapshot_guid(snapshot):
     return value
 
 
-def collect_live_conversion_inputs(middleware, config, snapshots, docker_client, snapshot_guid_reader=None):
+def _mountinfo_unescape(value):
+    return re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), value)
+
+
+def read_live_zfs_mounts():
+    """Read actual host mount-table identities; reject incomplete/ambiguous data."""
+    try:
+        with open('/proc/self/mountinfo', 'rb') as stream:
+            raw = stream.read(4 * 1024 * 1024 + 1)
+    except OSError as error:
+        raise ConversionRecoveryError('Host mount table is unavailable') from error
+    if len(raw) > 4 * 1024 * 1024:
+        _fail('Host mount table exceeds bounded read')
+    try:
+        lines = raw.decode('utf-8').splitlines()
+    except UnicodeError as error:
+        raise ConversionRecoveryError('Host mount table encoding is invalid') from error
+    mounts = {}
+    for line in lines:
+        left, separator, right = line.partition(' - ')
+        before, after = left.split(), right.split()
+        if not separator or len(before) < 5 or len(after) < 2:
+            _fail('Host mount table record is malformed')
+        target = _mountinfo_unescape(before[4])
+        source = _mountinfo_unescape(after[1])
+        mounts.setdefault(target, []).append((after[0], source))
+    return mounts
+
+
+def collect_live_conversion_inputs(
+    middleware, config, snapshots, docker_client, snapshot_guid_reader=None, mount_table_reader=None,
+):
     """Collect recovery state from middleware/ZFS/Docker; never trust report maps.
 
     The caller holds app_mutation_nextcloud while invoking this read-only helper.
@@ -304,12 +335,17 @@ def collect_live_conversion_inputs(middleware, config, snapshots, docker_client,
         properties = dataset.get('properties', {})
         mountpoint = properties.get('mountpoint', {}) if isinstance(properties, dict) else {}
         path = mountpoint.get('value') if isinstance(mountpoint, dict) else None
+        mounted = properties.get('mounted', {}) if isinstance(properties, dict) else {}
+        mounted_value = mounted.get('value') if isinstance(mounted, dict) else None
         name = dataset.get('id')
         if isinstance(name, str) and isinstance(path, str) and path.startswith('/mnt/'):
-            mountpoints.append((path.rstrip('/'), name))
+            mountpoints.append((path.rstrip('/'), name, mounted_value))
     if not mountpoints:
         _fail('ZFS mountpoint inventory is unavailable')
 
+    live_mounts = (mount_table_reader or read_live_zfs_mounts)()
+    if not isinstance(live_mounts, dict):
+        _fail('Host mount table is unavailable')
     current_mounts = {}
     for identity, record in inventory.items():
         base = {
@@ -328,11 +364,13 @@ def collect_live_conversion_inputs(middleware, config, snapshots, docker_client,
             os.path.normpath(source) != source or '..' in PurePosixPath(source).parts or
             not os.path.exists(source) or os.path.realpath(source) != source):
             _fail('Backed source is unavailable or indirect')
-        matches = [(path, dataset) for path, dataset in mountpoints
+        matches = [(path, dataset, mounted) for path, dataset, mounted in mountpoints
                    if source == path or source.startswith(path + '/')]
         if not matches:
             _fail('Backed source has no ZFS dataset')
-        path, dataset = max(matches, key=lambda item: len(item[0]))
+        path, dataset, mounted = max(matches, key=lambda item: len(item[0]))
+        if mounted != 'yes' or live_mounts.get(path) != [('zfs', dataset)]:
+            _fail('Backed ZFS dataset is not mounted at its reviewed path')
         current_mounts[identity] = base | {
             'source_path': source, 'dataset': dataset, 'dataset_mountpoint': path,
         }

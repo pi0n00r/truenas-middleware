@@ -14,9 +14,10 @@ from middlewared.plugins.apps.nextcloud34_conversion import (
 
 
 class FakeMiddleware:
-    def __init__(self, mountpoint, names):
+    def __init__(self, mountpoint, names, mounted="yes"):
         self.mountpoint = mountpoint
         self.names = names
+        self.mounted = mounted
         self.calls = []
 
     def call_sync(self, name, *args):
@@ -30,7 +31,9 @@ class FakeMiddleware:
                 dataset = args[0][0][2]
                 return [{'id': dataset}]
             return [{
-                'id': 'radish/test', 'properties': {'mountpoint': {'value': str(self.mountpoint)}},
+                'id': 'radish/test', 'properties': {
+                    'mountpoint': {'value': str(self.mountpoint)}, 'mounted': {'value': self.mounted},
+                },
             }]
         raise AssertionError(name)
 
@@ -72,6 +75,7 @@ class ConversionInputTests(unittest.TestCase):
             snapshot = 'radish/test@nc34-20261226'
             mounts, ix, guids, images = collect_live_conversion_inputs(
                 middleware, self.config(root), [snapshot], resources, lambda value: '12345',
+                lambda: {str(root): [('zfs', 'radish/test')]},
             )
             self.assertEqual(set(ix), set(names))
             self.assertEqual(ix['talk-recording-data'], 'radish/ix-apps/app_mounts/nextcloud/talk-recording-data')
@@ -96,6 +100,25 @@ class ConversionInputTests(unittest.TestCase):
                 read_live_snapshot_guid('-bad@nc34-20261226')
             run.assert_not_called()
 
+    def test_existing_directory_with_unmounted_dataset_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir='/mnt/oc-build') as directory:
+            root = Path(directory)
+            (root / 'users').mkdir()
+            (root / 'redis').mkdir()
+            middleware = FakeMiddleware(root, ['data'], mounted='no')
+            resources = SimpleNamespace(volumes=FakeResources(root), images=FakeResources(root))
+            with self.assertRaisesRegex(ConversionRecoveryError, 'not mounted'):
+                collect_live_conversion_inputs(
+                    middleware, self.config(root), [], resources, lambda value: '12345',
+                    lambda: {str(root): [('zfs', 'radish/test')]},
+                )
+            middleware = FakeMiddleware(root, ['data'])
+            with self.assertRaisesRegex(ConversionRecoveryError, 'not mounted'):
+                collect_live_conversion_inputs(
+                    middleware, self.config(root), [], resources, lambda value: '12345',
+                    lambda: {str(root): [('zfs', 'other/dataset')]},
+                )
+
     def test_missing_backed_source_fails_closed(self):
         with tempfile.TemporaryDirectory(dir='/mnt/oc-build') as directory:
             root = Path(directory)
@@ -105,6 +128,7 @@ class ConversionInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ConversionRecoveryError, 'unavailable or indirect'):
                 collect_live_conversion_inputs(
                     middleware, self.config(root), [], resources, lambda value: '12345',
+                    lambda: {str(root): [('zfs', 'radish/test')]},
                 )
 
 
