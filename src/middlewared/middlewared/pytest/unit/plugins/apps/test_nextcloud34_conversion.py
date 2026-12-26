@@ -37,11 +37,12 @@ class ConversionRecoveryTests(unittest.TestCase):
             'config_sha256': config_digest(config), 'rollback_config_sha256': config_digest(config),
             'metadata_sha256': hashlib.sha256(metadata).hexdigest(),
             'rollback_metadata_sha256': hashlib.sha256(metadata).hexdigest(),
-            'mounts': deepcopy(mounts), 'ix_volumes': deepcopy(volumes), 'snapshots': list(snapshots), 'snapshot_guids': dict(guids),
+            'snapshot_name': 'nc34-20261226', 'mounts': deepcopy(mounts), 'ix_volumes': deepcopy(volumes), 'snapshots': list(snapshots), 'snapshot_guids': dict(guids),
             'old_images': deepcopy(images),
         }
         return [app, config, metadata, config, metadata, report, mounts, volumes, guids,
-                {name: item['image_id'] for name, item in images.items()}]
+                {name: item['image_id'] for name, item in images.items()},
+                sorted(volumes), 'nc34-20261226']
 
     def test_exact_complete_recovery_passes(self):
         self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
@@ -50,6 +51,24 @@ class ConversionRecoveryTests(unittest.TestCase):
         args = self.fixture()
         del args[5]['ix_volumes']['talk-recording-data']
         with self.assertRaisesRegex(ConversionRecoveryError, 'ix-volume'):
+            verify_conversion_recovery(*args)
+
+    def test_missing_inactive_volume_from_both_readbacks_is_rejected(self):
+        args = self.fixture()
+        del args[5]['ix_volumes']['talk-recording-data']
+        del args[7]['talk-recording-data']
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
+    def test_mixed_snapshot_times_are_rejected(self):
+        args = self.fixture()
+        old = args[5]['snapshots'][0]
+        different = old.split('@', 1)[0] + '@nc34-other'
+        args[5]['snapshots'][0] = different
+        args[5]['snapshots'].sort()
+        args[5]['snapshot_guids'][different] = args[5]['snapshot_guids'].pop(old)
+        args[8][different] = args[8].pop(old)
+        with self.assertRaisesRegex(ConversionRecoveryError, 'one reviewed recovery point'):
             verify_conversion_recovery(*args)
 
     def test_changed_metadata_or_rollback_is_rejected(self):

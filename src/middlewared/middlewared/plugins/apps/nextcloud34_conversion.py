@@ -30,12 +30,15 @@ def _fail(message):
 def verify_conversion_recovery(
     app, config, metadata_bytes, rollback_config, rollback_metadata_bytes,
     report, current_mounts, ix_volumes, live_snapshot_guids, live_image_ids,
+    reviewed_ix_volume_names, reviewed_snapshot_name,
 ):
     """Return an identity digest only when every old-state recovery input matches.
 
     ``ix_volumes`` maps every app.ix_volume.query name to its exact ZFS dataset.
     It includes inactive volumes. The caller independently derives that dataset
     from docker.config and checks it exists; it must not trust report paths.
+    The reviewed name set and snapshot name come from a separate operator-approved
+    pre-state inventory, not the recovery report or this live query.
     """
     if (not isinstance(app, dict) or app.get('id') != 'nextcloud' or
         app.get('custom_app') is not True or app.get('state') != 'STOPPED'):
@@ -58,7 +61,12 @@ def verify_conversion_recovery(
         _fail('Old app metadata or rollback metadata changed')
     if not isinstance(current_mounts, dict) or report.get('mounts') != current_mounts:
         _fail('Active mount inventory changed since recovery preparation')
-    if not isinstance(ix_volumes, dict) or not ix_volumes or report.get('ix_volumes') != ix_volumes:
+    if (not isinstance(reviewed_ix_volume_names, (list, tuple)) or not reviewed_ix_volume_names or
+        not all(isinstance(name, str) and name for name in reviewed_ix_volume_names) or
+        len(set(reviewed_ix_volume_names)) != len(reviewed_ix_volume_names) or
+        not isinstance(ix_volumes, dict) or set(ix_volumes) != set(reviewed_ix_volume_names)):
+        _fail('App-owned ix-volume names differ from reviewed pre-state inventory')
+    if report.get('ix_volumes') != ix_volumes:
         _fail('Complete app-owned ix-volume inventory changed')
     for name, dataset in ix_volumes.items():
         if (not isinstance(name, str) or not name or '/' in name or
@@ -76,6 +84,10 @@ def verify_conversion_recovery(
             datasets.add(dataset)
         elif mount.get('requires_backup') is not False:
             _fail('Mount backup requirement is unknown')
+    if (not isinstance(reviewed_snapshot_name, str) or
+        not re.fullmatch(r'nc34-[A-Za-z0-9][A-Za-z0-9_-]{0,60}', reviewed_snapshot_name) or
+        report.get('snapshot_name') != reviewed_snapshot_name):
+        _fail('Recovery snapshot name differs from reviewed recovery point')
     snapshots = report.get('snapshots')
     saved_guids = report.get('snapshot_guids')
     if (not isinstance(snapshots, list) or not all(isinstance(s, str) for s in snapshots) or
@@ -89,6 +101,8 @@ def verify_conversion_recovery(
         dataset, separator, name = snapshot.partition('@') if isinstance(snapshot, str) else ('', '', '')
         if separator != '@' or dataset not in datasets or not name:
             _fail('Recovery snapshot has the wrong dataset')
+        if name != reviewed_snapshot_name:
+            _fail('Snapshots do not belong to one reviewed recovery point')
         saved = saved_guids[snapshot]
         live = live_snapshot_guids[snapshot]
         if (not isinstance(saved, str) or not re.fullmatch(r'[0-9]+', saved) or
