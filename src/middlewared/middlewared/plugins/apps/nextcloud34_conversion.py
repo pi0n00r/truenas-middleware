@@ -260,11 +260,12 @@ def read_live_zfs_mounts():
 
 
 def collect_live_conversion_inputs(
-    middleware, config, snapshots, docker_client, snapshot_guid_reader=None, mount_table_reader=None,
+    config, docker_config, ix_rows, datasets, snapshots, docker_client,
+    snapshot_guid_reader=None, mount_table_reader=None,
 ):
-    """Collect recovery state from middleware/ZFS/Docker; never trust report maps.
+    """Validate independently fetched middleware/ZFS/Docker recovery readbacks.
 
-    The caller holds app_mutation_nextcloud while invoking this read-only helper.
+    The locked caller bounds each middleware request before invoking this helper.
     It must still recheck state before any later mutation. Query failures abort.
     """
     if not isinstance(config, dict) or not isinstance(config.get('services'), dict):
@@ -305,12 +306,10 @@ def collect_live_conversion_inputs(
             record['services'].add(service_name)
             record['writable'] |= not mount.get('read_only', False)
 
-    docker_config = middleware.call_sync('docker.config')
     docker_dataset = docker_config.get('dataset') if isinstance(docker_config, dict) else None
     if (not isinstance(docker_dataset, str) or not docker_dataset or
         docker_dataset.startswith('/') or '..' in docker_dataset.split('/') or '@' in docker_dataset):
         _fail('Docker dataset identity is unavailable')
-    ix_rows = middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']])
     if not isinstance(ix_rows, list) or not ix_rows:
         _fail('App-owned ix-volume inventory is unavailable')
     ix_volumes = {}
@@ -320,14 +319,13 @@ def collect_live_conversion_inputs(
             row.get('app_name') != 'nextcloud' or name in ix_volumes):
             _fail('App-owned ix-volume row is invalid')
         dataset = docker_dataset.rstrip('/') + '/app_mounts/nextcloud/' + name
-        exact = middleware.call_sync('zfs.dataset.query', [['id', '=', dataset]])
-        if not isinstance(exact, list) or len(exact) != 1 or exact[0].get('id') != dataset:
-            _fail('App-owned ix-volume ZFS dataset is unavailable')
         ix_volumes[name] = dataset
 
-    datasets = middleware.call_sync('zfs.dataset.query')
     if not isinstance(datasets, list):
         _fail('ZFS dataset inventory is unavailable')
+    dataset_names = [row.get('id') for row in datasets if isinstance(row, dict)]
+    if len(dataset_names) != len(set(dataset_names)) or not set(ix_volumes.values()).issubset(dataset_names):
+        _fail('App-owned ix-volume ZFS dataset is unavailable')
     mountpoints = []
     for dataset in datasets:
         if not isinstance(dataset, dict):

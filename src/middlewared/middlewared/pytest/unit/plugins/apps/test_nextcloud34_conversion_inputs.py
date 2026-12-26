@@ -34,7 +34,10 @@ class FakeMiddleware:
                 'id': 'radish/test', 'properties': {
                     'mountpoint': {'value': str(self.mountpoint)}, 'mounted': {'value': self.mounted},
                 },
-            }]
+            }] + [
+                {'id': 'radish/ix-apps/app_mounts/nextcloud/' + value, 'properties': {}}
+                for value in self.names
+            ]
         raise AssertionError(name)
 
 
@@ -74,7 +77,9 @@ class ConversionInputTests(unittest.TestCase):
             resources = SimpleNamespace(volumes=FakeResources(root), images=FakeResources(root))
             snapshot = 'radish/test@nc34-20261226'
             mounts, ix, guids, images = collect_live_conversion_inputs(
-                middleware, self.config(root), [snapshot], resources, lambda value: '12345',
+                self.config(root), middleware.call_sync('docker.config'),
+                middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']]),
+                middleware.call_sync('zfs.dataset.query'), [snapshot], resources, lambda value: '12345',
                 lambda: {str(root): [('zfs', 'radish/test')]},
             )
             self.assertEqual(set(ix), set(names))
@@ -84,7 +89,7 @@ class ConversionInputTests(unittest.TestCase):
             self.assertFalse(mounts['bind:/var/run/docker.sock']['requires_backup'])
             self.assertEqual(guids, {snapshot: '12345'})
             self.assertEqual(images['nextcloud'], 'sha256:' + 'a' * 64)
-            self.assertEqual(sum(name == 'zfs.dataset.query' for name, _ in middleware.calls), len(names) + 1)
+            self.assertEqual(sum(name == 'zfs.dataset.query' for name, _ in middleware.calls), 1)
 
     def test_exact_snapshot_guid_readback_is_bounded(self):
         snapshot = 'radish/ix-apps@nc34-20261226'
@@ -109,13 +114,17 @@ class ConversionInputTests(unittest.TestCase):
             resources = SimpleNamespace(volumes=FakeResources(root), images=FakeResources(root))
             with self.assertRaisesRegex(ConversionRecoveryError, 'not mounted'):
                 collect_live_conversion_inputs(
-                    middleware, self.config(root), [], resources, lambda value: '12345',
+                    self.config(root), middleware.call_sync('docker.config'),
+                    middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']]),
+                    middleware.call_sync('zfs.dataset.query'), [], resources, lambda value: '12345',
                     lambda: {str(root): [('zfs', 'radish/test')]},
                 )
             middleware = FakeMiddleware(root, ['data'])
             with self.assertRaisesRegex(ConversionRecoveryError, 'not mounted'):
                 collect_live_conversion_inputs(
-                    middleware, self.config(root), [], resources, lambda value: '12345',
+                    self.config(root), middleware.call_sync('docker.config'),
+                    middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']]),
+                    middleware.call_sync('zfs.dataset.query'), [], resources, lambda value: '12345',
                     lambda: {str(root): [('zfs', 'other/dataset')]},
                 )
 
@@ -127,7 +136,9 @@ class ConversionInputTests(unittest.TestCase):
             resources = SimpleNamespace(volumes=FakeResources(root), images=FakeResources(root))
             with self.assertRaisesRegex(ConversionRecoveryError, 'unavailable or indirect'):
                 collect_live_conversion_inputs(
-                    middleware, self.config(root), [], resources, lambda value: '12345',
+                    self.config(root), middleware.call_sync('docker.config'),
+                    middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']]),
+                    middleware.call_sync('zfs.dataset.query'), [], resources, lambda value: '12345',
                     lambda: {str(root): [('zfs', 'radish/test')]},
                 )
 
