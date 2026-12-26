@@ -13,7 +13,7 @@ import json
 import os
 import re
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .stopped_update import config_digest
 
@@ -204,3 +204,125 @@ def verify_conversion_recovery(
             _fail('Retained old image bytes are unavailable')
 
     return _digest(json.dumps(report, sort_keys=True, separators=(',', ':')).encode())
+
+
+def collect_live_conversion_inputs(middleware, config, snapshots, docker_client, snapshot_guid_reader):
+    """Collect recovery state from middleware/ZFS/Docker; never trust report maps.
+
+    The caller holds app_mutation_nextcloud while invoking this read-only helper.
+    It must still recheck state before any later mutation. Query failures abort.
+    """
+    if not isinstance(config, dict) or not isinstance(config.get('services'), dict):
+        _fail('Old custom Compose is unavailable')
+    named = config.get('volumes', {})
+    if not isinstance(named, dict):
+        _fail('Named volume definitions are unavailable')
+
+    inventory = {}
+    for service_name, service in config['services'].items():
+        if not isinstance(service_name, str) or not isinstance(service, dict):
+            _fail('Old service definition is invalid')
+        mounts = service.get('volumes', [])
+        if not isinstance(mounts, list):
+            _fail('Old service mount list is invalid')
+        for mount in mounts:
+            if not isinstance(mount, dict) or not isinstance(mount.get('source'), str):
+                _fail('Old service mount is invalid')
+            source, kind = mount['source'], mount.get('type')
+            if kind == 'bind':
+                path = PurePosixPath(source)
+                if not path.is_absolute() or '..' in path.parts or str(path) != source:
+                    _fail('Bind source is not canonical')
+                identity = 'bind:' + source
+                needs_backup = source != '/var/run/docker.sock'
+            elif kind == 'volume':
+                if source not in named:
+                    _fail('Named volume lacks a definition')
+                identity = 'volume:' + source
+                needs_backup = True
+            else:
+                _fail('Unsupported old service mount type')
+            if not isinstance(mount.get('read_only', False), bool):
+                _fail('Old service mount mode is invalid')
+            record = inventory.setdefault(identity, {
+                'requires_backup': needs_backup, 'services': set(), 'writable': False,
+            })
+            record['services'].add(service_name)
+            record['writable'] |= not mount.get('read_only', False)
+
+    docker_config = middleware.call_sync('docker.config')
+    docker_dataset = docker_config.get('dataset') if isinstance(docker_config, dict) else None
+    if (not isinstance(docker_dataset, str) or not docker_dataset or
+        docker_dataset.startswith('/') or '..' in docker_dataset.split('/') or '@' in docker_dataset):
+        _fail('Docker dataset identity is unavailable')
+    ix_rows = middleware.call_sync('app.ix_volume.query', [['app_name', '=', 'nextcloud']])
+    if not isinstance(ix_rows, list) or not ix_rows:
+        _fail('App-owned ix-volume inventory is unavailable')
+    ix_volumes = {}
+    for row in ix_rows:
+        name = row.get('name') if isinstance(row, dict) else None
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name) or
+            row.get('app_name') != 'nextcloud' or name in ix_volumes):
+            _fail('App-owned ix-volume row is invalid')
+        dataset = docker_dataset.rstrip('/') + '/app_mounts/nextcloud/' + name
+        exact = middleware.call_sync('zfs.dataset.query', [['id', '=', dataset]])
+        if not isinstance(exact, list) or len(exact) != 1 or exact[0].get('id') != dataset:
+            _fail('App-owned ix-volume ZFS dataset is unavailable')
+        ix_volumes[name] = dataset
+
+    datasets = middleware.call_sync('zfs.dataset.query')
+    if not isinstance(datasets, list):
+        _fail('ZFS dataset inventory is unavailable')
+    mountpoints = []
+    for dataset in datasets:
+        if not isinstance(dataset, dict):
+            continue
+        properties = dataset.get('properties', {})
+        mountpoint = properties.get('mountpoint', {}) if isinstance(properties, dict) else {}
+        path = mountpoint.get('value') if isinstance(mountpoint, dict) else None
+        name = dataset.get('id')
+        if isinstance(name, str) and isinstance(path, str) and path.startswith('/mnt/'):
+            mountpoints.append((path.rstrip('/'), name))
+    if not mountpoints:
+        _fail('ZFS mountpoint inventory is unavailable')
+
+    current_mounts = {}
+    for identity, record in inventory.items():
+        base = {
+            'requires_backup': record['requires_backup'],
+            'services': sorted(record['services']),
+            'writable': record['writable'],
+        }
+        if not record['requires_backup']:
+            current_mounts[identity] = base | {'source_path': '/var/run/docker.sock', 'dataset': None}
+            continue
+        kind, source = identity.split(':', 1)
+        if kind == 'volume':
+            volume = docker_client.volumes.get('ix-nextcloud_' + source)
+            source = volume.attrs.get('Mountpoint') if isinstance(volume.attrs, dict) else None
+        if (not isinstance(source, str) or not source.startswith('/mnt/') or
+            os.path.normpath(source) != source or '..' in PurePosixPath(source).parts or
+            not os.path.exists(source) or os.path.realpath(source) != source):
+            _fail('Backed source is unavailable or indirect')
+        matches = [(path, dataset) for path, dataset in mountpoints
+                   if source == path or source.startswith(path + '/')]
+        if not matches:
+            _fail('Backed source has no ZFS dataset')
+        path, dataset = max(matches, key=lambda item: len(item[0]))
+        current_mounts[identity] = base | {
+            'source_path': source, 'dataset': dataset, 'dataset_mountpoint': path,
+        }
+
+    if not isinstance(snapshots, list) or not all(isinstance(name, str) for name in snapshots):
+        _fail('Recovery snapshot list is invalid')
+    live_snapshot_guids = {name: snapshot_guid_reader(name) for name in snapshots}
+    live_image_ids = {}
+    for name, service in config['services'].items():
+        reference = service.get('image')
+        if not isinstance(reference, str) or not reference:
+            _fail('Old service image reference is unavailable')
+        image_id = docker_client.images.get(reference).id
+        if not isinstance(image_id, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+            _fail('Old service image ID is unavailable')
+        live_image_ids[name] = image_id
+    return current_mounts, ix_volumes, live_snapshot_guids, live_image_ids
