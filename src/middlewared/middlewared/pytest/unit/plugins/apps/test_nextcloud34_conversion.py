@@ -42,7 +42,7 @@ class ConversionRecoveryTests(unittest.TestCase):
         }
         return [app, config, metadata, config, metadata, report, mounts, volumes, guids,
                 {name: item['image_id'] for name, item in images.items()},
-                sorted(volumes), 'nc34-20261226']
+                deepcopy(volumes), 'nc34-20261226']
 
     def test_exact_complete_recovery_passes(self):
         self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
@@ -57,6 +57,22 @@ class ConversionRecoveryTests(unittest.TestCase):
         args = self.fixture()
         del args[5]['ix_volumes']['talk-recording-data']
         del args[7]['talk-recording-data']
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
+    def test_changed_inactive_dataset_in_both_live_and_report_is_rejected(self):
+        args = self.fixture()
+        old_dataset = args[7]['talk-recording-data']
+        new_dataset = old_dataset + '-moved'
+        args[5]['ix_volumes']['talk-recording-data'] = new_dataset
+        args[7]['talk-recording-data'] = new_dataset
+        old_snapshot = old_dataset + '@nc34-20261226'
+        new_snapshot = new_dataset + '@nc34-20261226'
+        args[5]['snapshots'].remove(old_snapshot)
+        args[5]['snapshots'].append(new_snapshot)
+        args[5]['snapshots'].sort()
+        args[5]['snapshot_guids'][new_snapshot] = args[5]['snapshot_guids'].pop(old_snapshot)
+        args[8][new_snapshot] = args[8].pop(old_snapshot)
         with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
             verify_conversion_recovery(*args)
 

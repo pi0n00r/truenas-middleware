@@ -30,14 +30,14 @@ def _fail(message):
 def verify_conversion_recovery(
     app, config, metadata_bytes, rollback_config, rollback_metadata_bytes,
     report, current_mounts, ix_volumes, live_snapshot_guids, live_image_ids,
-    reviewed_ix_volume_names, reviewed_snapshot_name,
+    reviewed_ix_volumes, reviewed_snapshot_name,
 ):
     """Return an identity digest only when every old-state recovery input matches.
 
     ``ix_volumes`` maps every app.ix_volume.query name to its exact ZFS dataset.
     It includes inactive volumes. The caller independently derives that dataset
     from docker.config and checks it exists; it must not trust report paths.
-    The reviewed name set and snapshot name come from a separate operator-approved
+    The reviewed name-to-dataset map and snapshot name come from a separate operator-approved
     pre-state inventory, not the recovery report or this live query.
     """
     if (not isinstance(app, dict) or app.get('id') != 'nextcloud' or
@@ -61,11 +61,9 @@ def verify_conversion_recovery(
         _fail('Old app metadata or rollback metadata changed')
     if not isinstance(current_mounts, dict) or report.get('mounts') != current_mounts:
         _fail('Active mount inventory changed since recovery preparation')
-    if (not isinstance(reviewed_ix_volume_names, (list, tuple)) or not reviewed_ix_volume_names or
-        not all(isinstance(name, str) and name for name in reviewed_ix_volume_names) or
-        len(set(reviewed_ix_volume_names)) != len(reviewed_ix_volume_names) or
-        not isinstance(ix_volumes, dict) or set(ix_volumes) != set(reviewed_ix_volume_names)):
-        _fail('App-owned ix-volume names differ from reviewed pre-state inventory')
+    if (not isinstance(reviewed_ix_volumes, dict) or not reviewed_ix_volumes or
+        not isinstance(ix_volumes, dict) or ix_volumes != reviewed_ix_volumes):
+        _fail('App-owned ix-volume map differs from reviewed pre-state inventory')
     if report.get('ix_volumes') != ix_volumes:
         _fail('Complete app-owned ix-volume inventory changed')
     for name, dataset in ix_volumes.items():
