@@ -23,7 +23,7 @@ class AppService(Service):
         audit_extended=lambda app_name, options: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_rollback_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def rollback(self, job, app_name, options):
         """
         Rollback `app_name` app to previous version.
@@ -66,7 +66,9 @@ class AppService(Service):
         self.middleware.send_event(
             'app.query', 'CHANGED', id=app_name, fields=self.middleware.call_sync('app.get_instance', app_name)
         )
-        self.middleware.call_sync('app.stop', app_name).wait_sync()
+        self.middleware.call_sync(
+            'app.stop_internal', type('dummy_job', (object,), {'set_progress': lambda *args: None})(), app_name
+        )
         try:
             if options['rollback_snapshot'] and (
                 app_volume_ds := self.middleware.call_sync('app.get_app_volume_ds', app_name)

@@ -2,7 +2,7 @@ from middlewared.api import api_method
 from middlewared.api.current import (
     AppStartArgs, AppStartResult, AppStopArgs, AppStopResult, AppRedeployArgs, AppRedeployResult,
 )
-from middlewared.service import job, Service
+from middlewared.service import job, private, Service
 
 from .compose_utils import compose_action
 from .ix_apps.query import get_default_workload_values
@@ -21,11 +21,15 @@ class AppService(Service):
         audit_extended=lambda app_name: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_stop_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def stop(self, job, app_name):
         """
         Stop `app_name` app.
         """
+        return self.stop_internal(job, app_name)
+
+    @private
+    def stop_internal(self, job, app_name):
         app_config = self.middleware.call_sync('app.get_instance', app_name)
         cache_key = get_app_stop_cache_key(app_name)
         try:
@@ -52,7 +56,7 @@ class AppService(Service):
         audit_extended=lambda app_name: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_start_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def start(self, job, app_name):
         """
         Start `app_name` app.
@@ -68,7 +72,7 @@ class AppService(Service):
         audit_extended=lambda app_name: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_redeploy_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     async def redeploy(self, job, app_name):
         """
         Redeploy `app_name` app.

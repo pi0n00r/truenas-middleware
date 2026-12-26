@@ -8,6 +8,7 @@ from middlewared.api import api_method
 from middlewared.api.current import (
     AppEntry, AppCreateArgs, AppCreateResult, AppUpdateArgs, AppUpdateResult, AppDeleteArgs, AppDeleteResult,
     AppConfigArgs, AppConfigResult, AppConvertToCustomArgs, AppConvertToCustomResult,
+    AppStoppedUpdateArgs, AppStoppedUpdateResult,
 )
 from middlewared.service import (
     CallError, CRUDService, filterable_api_method, InstanceNotFound, job, private, ValidationErrors
@@ -21,6 +22,7 @@ from .ix_apps.metadata import update_app_metadata, update_app_metadata_for_porta
 from .ix_apps.path import get_app_parent_volume_ds, get_installed_app_path, get_installed_app_version_path
 from .ix_apps.query import list_apps
 from .ix_apps.setup import setup_install_app_dir
+from .stopped_update import config_digest, require_stopped_custom_app
 from .version_utils import get_latest_version_from_app_versions
 
 
@@ -101,7 +103,7 @@ class AppService(CRUDService):
         audit_extended=lambda app_name: f'{app_name} to custom app',
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_start_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     async def convert_to_custom(self, job, app_name):
         """
         Convert `app_name` to a custom app.
@@ -114,7 +116,7 @@ class AppService(CRUDService):
         audit_extended=lambda data: data['app_name'],
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_create_{args[0].get("app_name")}')
+    @job(lock=lambda args: f'app_mutation_{args[0].get("app_name")}')
     def do_create(self, job, data):
         """
         Create an app with `app_name` using `catalog_app` with `train` and `version`.
@@ -220,7 +222,7 @@ class AppService(CRUDService):
         audit_extended=lambda app_name, data: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_update_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def do_update(self, job, app_name, data):
         """
         Update `app_name` app with new configuration.
@@ -229,6 +231,36 @@ class AppService(CRUDService):
         app = self.update_internal(job, app, data, trigger_compose=app['state'] != 'STOPPED')
         self.middleware.call_sync('app.metadata.generate').wait_sync(raise_error=True)
         return app
+
+    @api_method(
+        AppStoppedUpdateArgs, AppStoppedUpdateResult,
+        audit='App: Updating stopped custom configuration',
+        audit_extended=lambda app_name, expected_current_config_sha256, expected_new_config_sha256, data: app_name,
+        roles=['APPS_WRITE']
+    )
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
+    def update_stopped(
+        self, job, app_name, expected_current_config_sha256, expected_new_config_sha256, data,
+    ):
+        """Write an exact custom Compose config while stopped, without starting containers."""
+        app = self.get_instance__sync(app_name)
+        current_config = get_current_app_config(app_name, app['version'])
+        try:
+            require_stopped_custom_app(app, current_config, expected_current_config_sha256)
+        except ValueError as e:
+            raise CallError(str(e), errno=errno.EBUSY if app['state'] != 'STOPPED' else errno.EAGAIN) from e
+
+        new_values = validate_payload(data, 'app_update')
+        if config_digest(new_values) != expected_new_config_sha256:
+            raise CallError('Desired custom configuration digest does not match', errno=errno.EINVAL)
+
+        job.set_progress(25, 'Stopped custom configuration validated')
+        update_app_config(app_name, app['version'], new_values, custom_app=True)
+        job.set_progress(60, 'Stopped custom configuration written; no compose action requested')
+        updated = self.get_instance__sync(app_name)
+        self.middleware.send_event('app.query', 'CHANGED', id=app_name, fields=updated)
+        job.set_progress(100, f'Stopped custom configuration updated for {app_name!r}')
+        return updated
 
     @private
     def update_internal(self, job, app, data, progress_keyword='Update', trigger_compose=True):
@@ -275,7 +307,7 @@ class AppService(CRUDService):
         audit_extended=lambda app_name, options=None: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_delete_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def do_delete(self, job, app_name, options):
         """
         Delete `app_name` app.

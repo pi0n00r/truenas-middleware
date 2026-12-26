@@ -34,7 +34,7 @@ class AppService(Service):
         audit_extended=lambda app_name, options=None: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'pull_images_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def pull_images(self, job, app_name, options):
         """
         Pulls docker images for the specified app `name`.
@@ -58,5 +58,7 @@ class AppService(Service):
             self.middleware.call_sync('app.image.op.clear_update_flag_for_tag', image_tag)
 
         if options['redeploy']:
-            self.middleware.call_sync('app.redeploy', app_name).wait_sync(raise_error=True)
+            self.middleware.call_sync(
+                'app.update_internal', job, app, {'values': {}}, 'Redeployment'
+            )
             job.set_progress(100, 'App redeployed successfully')

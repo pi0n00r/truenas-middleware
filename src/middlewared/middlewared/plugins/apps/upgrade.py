@@ -49,7 +49,10 @@ class AppService(Service):
         app_info = self.middleware.call_sync('app.get_instance', app) if isinstance(app, str) else app
         host_path_mapping = self.middleware.call_sync('app.get_hostpaths_datasets', app_info['name'])
         # Stop the app itself before we attempt to take snapshots
-        self.middleware.call_sync('app.stop', app_info['name']).wait_sync()
+        self.middleware.call_sync(
+            'app.stop_internal', type('dummy_job', (object,), {'set_progress': lambda *args: None})(),
+            app_info['name'],
+        )
         if not snapshot_hostpath:
             return
 
@@ -87,7 +90,7 @@ class AppService(Service):
         audit_extended=lambda app_name, options=None: app_name,
         roles=['APPS_WRITE']
     )
-    @job(lock=lambda args: f'app_upgrade_{args[0]}')
+    @job(lock=lambda args: f'app_mutation_{args[0]}')
     def upgrade(self, job, app_name, options):
         """
         Upgrade `app_name` app to `app_version`.

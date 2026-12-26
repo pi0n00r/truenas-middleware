@@ -9,7 +9,8 @@ from .catalog import CatalogAppInfo
 
 __all__ = [
     'AppCategoriesArgs', 'AppCategoriesResult', 'AppSimilarArgs', 'AppSimilarResult', 'AppAvailableResponse',
-    'AppEntry', 'AppCreateArgs', 'AppCreateResult', 'AppUpdateArgs', 'AppUpdateResult', 'AppDeleteArgs',
+    'AppEntry', 'AppCreateArgs', 'AppCreateResult', 'AppUpdateArgs', 'AppUpdateResult',
+    'AppStoppedUpdateArgs', 'AppStoppedUpdateResult', 'AppDeleteArgs',
     'AppDeleteResult', 'AppConfigArgs', 'AppConfigResult', 'AppConvertToCustomArgs', 'AppConvertToCustomResult',
     'AppStopArgs', 'AppStopResult', 'AppStartArgs', 'AppStartResult', 'AppRedeployArgs', 'AppRedeployResult',
     'AppOutdatedDockerImagesArgs', 'AppOutdatedDockerImagesResult', 'AppPullImagesArgs', 'AppPullImagesResult',
@@ -123,6 +124,17 @@ class AppUpdateArgs(BaseModel):
 
 
 class AppUpdateResult(BaseModel):
+    result: AppEntry
+
+
+class AppStoppedUpdateArgs(BaseModel):
+    app_name: NonEmptyString
+    expected_current_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_new_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    update: AppUpdate
+
+
+class AppStoppedUpdateResult(BaseModel):
     result: AppEntry
 
 
