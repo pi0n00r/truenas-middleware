@@ -13,6 +13,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path, PurePosixPath
 
 from .stopped_update import config_digest
@@ -206,7 +207,30 @@ def verify_conversion_recovery(
     return _digest(json.dumps(report, sort_keys=True, separators=(',', ':')).encode())
 
 
-def collect_live_conversion_inputs(middleware, config, snapshots, docker_client, snapshot_guid_reader):
+def read_live_snapshot_guid(snapshot):
+    """Read one exact live ZFS snapshot GUID with bounded local commands."""
+    if (not isinstance(snapshot, str) or
+        not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]*@nc34-[A-Za-z0-9][A-Za-z0-9_-]{0,60}', snapshot)):
+        _fail('Recovery snapshot identity is invalid')
+    try:
+        listed = subprocess.run(
+            ['zfs', 'list', '-H', '-o', 'name', '-t', 'snapshot', snapshot],
+            capture_output=True, text=True, check=False, timeout=20,
+        )
+        guid = subprocess.run(
+            ['zfs', 'get', '-H', '-o', 'value', 'guid', snapshot],
+            capture_output=True, text=True, check=False, timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ConversionRecoveryError('Recovery snapshot GUID read failed') from error
+    value = guid.stdout.strip()
+    if (listed.returncode != 0 or listed.stdout.strip() != snapshot or
+        guid.returncode != 0 or not re.fullmatch(r'[0-9]+', value) or int(value) == 0):
+        _fail('Recovery snapshot GUID readback is unavailable')
+    return value
+
+
+def collect_live_conversion_inputs(middleware, config, snapshots, docker_client, snapshot_guid_reader=None):
     """Collect recovery state from middleware/ZFS/Docker; never trust report maps.
 
     The caller holds app_mutation_nextcloud while invoking this read-only helper.
@@ -315,7 +339,8 @@ def collect_live_conversion_inputs(middleware, config, snapshots, docker_client,
 
     if not isinstance(snapshots, list) or not all(isinstance(name, str) for name in snapshots):
         _fail('Recovery snapshot list is invalid')
-    live_snapshot_guids = {name: snapshot_guid_reader(name) for name in snapshots}
+    reader = snapshot_guid_reader or read_live_snapshot_guid
+    live_snapshot_guids = {name: reader(name) for name in snapshots}
     live_image_ids = {}
     for name, service in config['services'].items():
         reference = service.get('image')

@@ -6,9 +6,10 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from middlewared.plugins.apps.nextcloud34_conversion import (
-    ConversionRecoveryError, collect_live_conversion_inputs,
+    ConversionRecoveryError, collect_live_conversion_inputs, read_live_snapshot_guid,
 )
 
 
@@ -80,6 +81,20 @@ class ConversionInputTests(unittest.TestCase):
             self.assertEqual(guids, {snapshot: '12345'})
             self.assertEqual(images['nextcloud'], 'sha256:' + 'a' * 64)
             self.assertEqual(sum(name == 'zfs.dataset.query' for name, _ in middleware.calls), len(names) + 1)
+
+    def test_exact_snapshot_guid_readback_is_bounded(self):
+        snapshot = 'radish/ix-apps@nc34-20261226'
+        with patch('middlewared.plugins.apps.nextcloud34_conversion.subprocess.run', side_effect=[
+            SimpleNamespace(returncode=0, stdout=snapshot + '\n'),
+            SimpleNamespace(returncode=0, stdout='12345\n'),
+        ]) as run:
+            self.assertEqual(read_live_snapshot_guid(snapshot), '12345')
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args.kwargs['timeout'], 20)
+        with patch('middlewared.plugins.apps.nextcloud34_conversion.subprocess.run') as run:
+            with self.assertRaisesRegex(ConversionRecoveryError, 'identity is invalid'):
+                read_live_snapshot_guid('-bad@nc34-20261226')
+            run.assert_not_called()
 
     def test_missing_backed_source_fails_closed(self):
         with tempfile.TemporaryDirectory(dir='/mnt/oc-build') as directory:
