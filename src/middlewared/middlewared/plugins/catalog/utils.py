@@ -12,7 +12,7 @@ COMMUNITY_TRAIN = 'community'
 IX_APP_NAME = 'ix-app'
 OFFICIAL_ENTERPRISE_TRAIN = 'enterprise'
 OFFICIAL_LABEL = 'TRUENAS'
-OFFICIAL_CATALOG_REPO = 'https://github.com/truenas/apps'
+OFFICIAL_CATALOG_REPO = 'https://github.com/pi0n00r/genasis-apps'
 OFFICIAL_CATALOG_BRANCH = 'master'
 TMP_IX_APPS_CATALOGS = os.path.join(MIDDLEWARE_RUN_DIR, 'ix-apps/catalogs')
 

@@ -1,6 +1,10 @@
 import logging
+import os
+import shutil
+import subprocess
 import threading
 import typing
+import uuid
 from collections import defaultdict
 
 from middlewared.service import CallError
@@ -16,10 +20,18 @@ def convert_repository_to_path(git_repository_uri: str, branch: str) -> str:
 
 
 def pull_clone_repository(repository_uri: str, destination: str, branch: str, depth: typing.Optional[int] = 1):
-    with GIT_LOCK[repository_uri]:
+    with GIT_LOCK[destination]:
         valid_repo = validate_git_repo(destination)
-        clone_repo = not bool(valid_repo)
+        origin = None
         if valid_repo:
+            result = subprocess.run(
+                ['git', '-C', destination, 'remote', 'get-url', 'origin'], capture_output=True, text=True
+            )
+            if result.returncode == 0:
+                origin = result.stdout.strip()
+
+        clone_repo = not valid_repo or origin != repository_uri
+        if valid_repo and not clone_repo:
             # We will try to checkout branch and do a git pull, if any of these operations fail,
             # we will clone the repository again.
             # Why they might fail is if user has been manually playing with the repo or repo was force-pushed
@@ -30,9 +42,31 @@ def pull_clone_repository(repository_uri: str, destination: str, branch: str, de
                 clone_repo = True
 
         if clone_repo:
+            # Preserve the old checkout until the replacement clone succeeds.
+            staging = f'{destination}.staging.{uuid.uuid4().hex}'
+            previous = f'{destination}.previous.{uuid.uuid4().hex}'
             try:
-                clone_repository(repository_uri, destination, branch, depth)
+                clone_repository(repository_uri, staging, branch, depth)
             except CallError as e:
+                if os.path.lexists(staging):
+                    shutil.rmtree(staging)
                 raise CallError(f'Failed to clone {repository_uri!r} repository at {destination!r} destination: {e}')
+            try:
+                if os.path.lexists(destination):
+                    os.rename(destination, previous)
+                try:
+                    os.rename(staging, destination)
+                except BaseException:
+                    if os.path.lexists(previous):
+                        os.rename(previous, destination)
+                    raise
+                if os.path.lexists(previous):
+                    try:
+                        shutil.rmtree(previous)
+                    except OSError:
+                        logger.warning('Could not remove previous catalog checkout at %r', previous, exc_info=True)
+            finally:
+                if os.path.lexists(staging):
+                    shutil.rmtree(staging)
 
         return True
