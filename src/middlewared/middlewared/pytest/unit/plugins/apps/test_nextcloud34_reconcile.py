@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from middlewared.plugins.apps.nextcloud34_reconcile import (
-    ReconcileIdentityError, build_manifest, generation_digest, reconcile_once, require_catalog_identity,
+    ReconcileIdentityError, build_manifest, expected_runtime_image, generation_digest, reconcile_once, require_catalog_identity,
     resolve_custom_apps_host_path, select_nextcloud_container, write_private_receipt,
 )
 
@@ -25,6 +25,20 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
                  "image": "example@sha256:123", "volume_mounts": []},
             ]},
         }
+
+    def test_ocr_runtime_identity_matches_pinned_chart_render(self):
+        image = ("ghcr.io/pi0n00r/nextcloud-fpm:34.0.7-fpm-7f943c50@sha256:"
+                 "671ec32a8ad28325fe7097b18b7f92d021e105617b05b72528804334bcbe0b79")
+        plain = {"nextcloud": {"build": {"tesseract_languages": []}}}
+        self.assertEqual(expected_runtime_image(plain, image), (image, None))
+        plain["nextcloud"]["build"]["tesseract_languages"] = ["eng"]
+        configured, dockerfile = expected_runtime_image(plain, image)
+        self.assertEqual(configured, "ix-ghcr.io/pi0n00r/nextcloud-fpm:34.0.7-fpm-7f943c50_"
+                         "341526d43118a3cb67daa9676a4cdb0a866de68b19783d7caa59a209cca6e8fb")
+        self.assertEqual(dockerfile, "341526d43118a3cb67daa9676a4cdb0a866de68b19783d7caa59a209cca6e8fb")
+        plain["nextcloud"]["build"]["tesseract_languages"] = ["eng;rm"]
+        with self.assertRaisesRegex(ReconcileIdentityError, "invalid"):
+            expected_runtime_image(plain, image)
 
     def test_only_exact_catalog_identity_passes(self):
         require_catalog_identity(self.app())
@@ -106,7 +120,7 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
             container["volume_mounts"] = [{"destination": "/var/www/html", "source": str(html)}]
             lock_hash = hashlib.sha256((source / "deployment.lock.yaml").read_bytes()).hexdigest()
             with patch("middlewared.plugins.apps.nextcloud34_reconcile.resolve_custom_apps_host_path", return_value=str(html / "custom_apps")):
-                manifest = build_manifest(app, {"services": {}}, source, cache, lock_hash, require_root=False)
+                manifest = build_manifest(app, {"nextcloud": {"build": {"tesseract_languages": []}}}, source, cache, lock_hash, require_root=False)
             self.assertEqual(manifest["app_dir"], str(html / "custom_apps"))
             self.assertEqual(manifest["common_image_digest"], "b" * 64)
             self.assertEqual(manifest["generation_sha256"], generation_digest({
@@ -116,10 +130,10 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
                 )
             }))
             with self.assertRaisesRegex(ReconcileIdentityError, "reviewed recipe digest"):
-                build_manifest(app, {"services": {}}, source, cache, "0" * 64, require_root=False)
+                build_manifest(app, {"nextcloud": {"build": {"tesseract_languages": []}}}, source, cache, "0" * 64, require_root=False)
             (source / "provision_apps.py").write_text("# tampered\n")
             with self.assertRaisesRegex(ReconcileIdentityError, "reviewed lock"):
-                build_manifest(app, {"services": {}}, source, cache, lock_hash, require_root=False)
+                build_manifest(app, {"nextcloud": {"build": {"tesseract_languages": []}}}, source, cache, lock_hash, require_root=False)
 
     def test_reconcile_persists_pending_and_reconciles_same_generation(self):
         from subprocess import CompletedProcess, TimeoutExpired
@@ -134,6 +148,7 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
             )
             receipt = root / "genasis-nextcloud34-reconcile.json"
             manifest = {"generation_sha256": "a" * 64, "config_sha256": "b" * 64,
+                        "configured_image": "example@sha256:" + "d" * 64, "dockerfile_sha256": None,
                         "catalog_package_sha256": "c" * 64, "common_image_digest": "d" * 64}
             expected_apps = {"assistant": "3.5.3", "calendar": "6.7.2",
                              "calendar_dashboard": "0.1.0", "deck": "1.18.7",
@@ -144,6 +159,8 @@ class Nextcloud34ReconcileTests(unittest.TestCase):
                 mode = command[-1]
                 result = {"schema": 1, "generation_sha256": manifest["generation_sha256"],
                           "mode": mode, "nextcloud_version": "34.0.7", "chart_version": "1.2.7",
+                          "configured_image": manifest["configured_image"],
+                          "dockerfile_sha256": None, "container_image_id": "sha256:" + "e" * 64,
                           "config_sha256": manifest["config_sha256"],
                           "catalog_package_sha256": manifest["catalog_package_sha256"],
                           "common_image_digest": manifest["common_image_digest"],

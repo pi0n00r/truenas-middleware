@@ -11,6 +11,7 @@ module does not register an ExApp or invoke Docker by itself.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import subprocess
@@ -47,6 +48,30 @@ def require_catalog_identity(app):
     if app.get("state") != "RUNNING":
         raise ReconcileIdentityError("Nextcloud application is not running")
     return app
+
+
+def expected_runtime_image(config, locked_image):
+    """Reproduce the pinned chart 1.2.7 OCR builder image identity."""
+    try:
+        languages = config["nextcloud"]["build"]["tesseract_languages"]
+    except (KeyError, TypeError) as error:
+        raise ReconcileIdentityError("NC34 OCR build configuration is unavailable") from error
+    if not isinstance(languages, list):
+        raise ReconcileIdentityError("NC34 OCR languages must be a list")
+    if not languages:
+        return locked_image, None
+    if any(not isinstance(lang, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,7}", lang) for lang in languages):
+        raise ReconcileIdentityError("NC34 OCR language code is invalid")
+    lines = [f"FROM {locked_image}"]
+    lines.append("RUN apt-get update -o APT::Update::Error-Mode=any || "
+                 "{ echo 'Failed to update apt cache. Exiting...'; exit 1; }")
+    for lang in languages:
+        package = "tesseract-ocr-" + lang.replace("_", "-")
+        lines.append(f"RUN apt-get install -y --no-install-recommends {package} || "
+                     f"{{ echo 'Failed to install [{package}]. Exiting...'; exit 1; }}")
+    dockerfile = "\n".join(lines) + "\n"
+    digest = hashlib.sha256(dockerfile.encode()).hexdigest()
+    return f"ix-{locked_image.split('@', 1)[0]}_{digest}", digest
 
 
 def select_nextcloud_container(app, locked_image):
@@ -174,7 +199,8 @@ def build_manifest(app, current_config, source_root, cache_dir, trusted_lock_sha
     common_digest = image.rsplit("@sha256:", 1)[1]
     if len(common_digest) != 64 or any(c not in "0123456789abcdef" for c in common_digest):
         raise ReconcileIdentityError("NC34 common image digest is invalid")
-    container = select_nextcloud_container(app, image)
+    configured_image, dockerfile_sha256 = expected_runtime_image(current_config, image)
+    container = select_nextcloud_container(app, configured_image)
     app_dir = resolve_custom_apps_host_path(container)
     cache_dir = Path(cache_dir)
     if not cache_dir.is_dir() or cache_dir.is_symlink() or cache_dir.resolve() != cache_dir:
@@ -197,6 +223,7 @@ def build_manifest(app, current_config, source_root, cache_dir, trusted_lock_sha
         "catalog_package_path": str(package_path),
         "app_dir": app_dir, "cache_dir": str(cache_dir),
         "container_id": container["id"],
+        "configured_image": configured_image, "dockerfile_sha256": dockerfile_sha256,
         "context_agent_xml_path": str(xml_path),
         "context_agent_xml_sha256": hashlib.sha256(xml_path.read_bytes()).hexdigest(),
         "context_agent_image": context_image,
@@ -260,6 +287,10 @@ def reconcile_once(app, current_config, source_root, cache_dir, receipt_path, tr
             result.get("chart_version") != CHART_VERSION or
             result.get("generation_sha256") != manifest["generation_sha256"] or
             result.get("mode") != mode or
+            result.get("configured_image") != manifest["configured_image"] or
+            result.get("dockerfile_sha256") != manifest["dockerfile_sha256"] or
+            not isinstance(result.get("container_image_id"), str) or
+            not re.fullmatch(r"sha256:[a-f0-9]{64}", result["container_image_id"]) or
             result.get("config_sha256") != manifest["config_sha256"] or
             result.get("catalog_package_sha256") != manifest["catalog_package_sha256"] or
             result.get("common_image_digest") != manifest["common_image_digest"] or
@@ -276,6 +307,9 @@ def reconcile_once(app, current_config, source_root, cache_dir, receipt_path, tr
             "catalog_package_sha256": result["catalog_package_sha256"],
             "config_sha256": result["config_sha256"],
             "common_image_digest": result["common_image_digest"],
+            "configured_image": result["configured_image"],
+            "container_image_id": result["container_image_id"],
+            "dockerfile_sha256": result["dockerfile_sha256"],
         }
         write_private_receipt(receipt_path, qualified)
         return qualified
