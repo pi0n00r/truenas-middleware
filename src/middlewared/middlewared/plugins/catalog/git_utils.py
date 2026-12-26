@@ -20,7 +20,7 @@ def convert_repository_to_path(git_repository_uri: str, branch: str) -> str:
 
 
 def pull_clone_repository(repository_uri: str, destination: str, branch: str, depth: typing.Optional[int] = 1):
-    with GIT_LOCK[repository_uri]:
+    with GIT_LOCK[destination]:
         valid_repo = validate_git_repo(destination)
         origin = None
         if valid_repo:
