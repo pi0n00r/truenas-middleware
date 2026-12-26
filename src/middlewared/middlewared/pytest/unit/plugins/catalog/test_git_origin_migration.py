@@ -108,3 +108,110 @@ def test_same_origin_updates_in_place(git_utils, monkeypatch, tmp_path):
     assert git_utils.pull_clone_repository(uri, str(destination), "master")
     assert calls == ["checkout", "pull"]
     assert (destination / "identity").read_text() == "old"
+
+
+def mount_destination(monkeypatch, git_utils, destination, nested=None):
+    def is_mount(path):
+        return str(path) in {str(destination), str(nested)} if nested else str(path) == str(destination)
+
+    monkeypatch.setattr(git_utils.os.path, "ismount", is_mount)
+
+def mount_transactions(destination):
+    return list(destination.glob(".catalog-migration.*"))
+
+
+def test_mounted_origin_migration_keeps_dataset_and_installs_checkout(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old")
+    mount_destination(monkeypatch, git_utils, destination)
+    real_rename = git_utils.os.rename
+
+    def forbid_mount_rename(src, dst):
+        assert str(src) != str(destination)
+        assert str(dst) != str(destination)
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(git_utils.os, "rename", forbid_mount_rename)
+    assert git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert destination.is_dir()
+    assert (destination / "identity").read_text() == "new"
+    assert not mount_transactions(destination)
+
+
+def test_mounted_failed_clone_preserves_old_checkout(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old", clone_failure=True)
+    mount_destination(monkeypatch, git_utils, destination)
+    with pytest.raises(CallError, match="clone failed"):
+        git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert (destination / "identity").read_text() == "old"
+    assert not mount_transactions(destination)
+
+
+def test_mounted_install_failure_restores_old_checkout(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old")
+    mount_destination(monkeypatch, git_utils, destination)
+    real_rename = git_utils.os.rename
+
+    def fail_staging_move(src, dst):
+        if Path(src).parent.name == "staging" and str(dst) == str(destination / "identity"):
+            raise OSError("staging move failed")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(git_utils.os, "rename", fail_staging_move)
+    with pytest.raises(OSError, match="staging move failed"):
+        git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert (destination / "identity").read_text() == "old"
+    assert not mount_transactions(destination)
+
+
+def test_mounted_stale_transaction_blocks_replacement(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old")
+    mount_destination(monkeypatch, git_utils, destination)
+    stale = destination / ".catalog-migration.unfinished"
+    stale.mkdir()
+    with pytest.raises(CallError, match="incomplete catalog migration"):
+        git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert (destination / "identity").read_text() == "old"
+    assert stale.is_dir()
+
+
+def test_mounted_nested_mount_blocks_replacement(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old")
+    nested = destination / "nested"
+    nested.mkdir()
+    mount_destination(monkeypatch, git_utils, destination, nested)
+    with pytest.raises(CallError, match="Nested mountpoint"):
+        git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert (destination / "identity").read_text() == "old"
+    assert nested.is_dir()
+    assert not mount_transactions(destination)
+
+
+def test_mounted_partial_install_rolls_back_new_and_old_entries(git_utils, monkeypatch, tmp_path):
+    destination = tmp_path / "catalog"
+    prepare(monkeypatch, git_utils, destination, "https://example.invalid/old")
+    mount_destination(monkeypatch, git_utils, destination)
+
+    def clone(uri, staging, branch, depth):
+        Path(staging).mkdir()
+        (Path(staging) / "identity").write_text("new")
+        (Path(staging) / "second").write_text("new")
+
+    monkeypatch.setattr(git_utils, "clone_repository", clone)
+    real_rename = git_utils.os.rename
+
+    def fail_second_move(src, dst):
+        if Path(src).parent.name == "staging" and str(dst) == str(destination / "second"):
+            raise OSError("second move failed")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(git_utils.os, "rename", fail_second_move)
+    with pytest.raises(OSError, match="second move failed"):
+        git_utils.pull_clone_repository("https://example.invalid/new", str(destination), "master")
+    assert (destination / "identity").read_text() == "old"
+    assert not (destination / "second").exists()
+    assert not mount_transactions(destination)
