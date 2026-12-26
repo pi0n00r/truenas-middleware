@@ -3,6 +3,7 @@
 # AI-NOTICE:License=LGPL-3.0-only
 # AI-NOTICE:Project=genasis
 import hashlib
+import json
 from copy import deepcopy
 import unittest
 
@@ -32,7 +33,18 @@ class ConversionRecoveryTests(unittest.TestCase):
         guids = {snapshot: str(12345 + index) for index, snapshot in enumerate(snapshots)}
         images = {name: {'reference': service['image'], 'image_id': 'sha256:' + ('c' if name == 'nextcloud' else 'd') * 64}
                   for name, service in config['services'].items()}
+        reviewed_prestate = {
+            'schema': 1, 'app_name': 'nextcloud', 'old_version': '1.0.0',
+            'config_sha256': config_digest(config),
+            'metadata_sha256': hashlib.sha256(metadata).hexdigest(),
+            'mounts': deepcopy(mounts), 'ix_volumes': deepcopy(volumes),
+            'old_images': deepcopy(images), 'snapshot_name': 'nc34-20261226',
+        }
+        reviewed_sha256 = hashlib.sha256(
+            json.dumps(reviewed_prestate, sort_keys=True, separators=(',', ':')).encode()
+        ).hexdigest()
         report = {
+            'reviewed_prestate_sha256': reviewed_sha256,
             'schema': 2, 'app_name': 'nextcloud', 'app_state': 'STOPPED', 'old_version': '1.0.0',
             'config_sha256': config_digest(config), 'rollback_config_sha256': config_digest(config),
             'metadata_sha256': hashlib.sha256(metadata).hexdigest(),
@@ -42,7 +54,7 @@ class ConversionRecoveryTests(unittest.TestCase):
         }
         return [app, config, metadata, config, metadata, report, mounts, volumes, guids,
                 {name: item['image_id'] for name, item in images.items()},
-                deepcopy(volumes), 'nc34-20261226']
+                reviewed_prestate]
 
     def test_exact_complete_recovery_passes(self):
         self.assertEqual(len(verify_conversion_recovery(*self.fixture())), 64)
@@ -76,6 +88,35 @@ class ConversionRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
             verify_conversion_recovery(*args)
 
+    def test_self_consistent_old_state_drift_is_rejected(self):
+        args = self.fixture()
+        args[1]['services']['nextcloud']['environment'] = {'CHANGED': '1'}
+        args[5]['config_sha256'] = config_digest(args[1])
+        args[5]['rollback_config_sha256'] = config_digest(args[1])
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
+        args = self.fixture()
+        changed_metadata = b'custom_app: true\nversion: 1.0.0\nchanged: true\n'
+        args[2] = args[4] = changed_metadata
+        args[5]['metadata_sha256'] = hashlib.sha256(changed_metadata).hexdigest()
+        args[5]['rollback_metadata_sha256'] = args[5]['metadata_sha256']
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
+        args = self.fixture()
+        args[6]['bind:/mnt/saffron/users']['dataset'] = 'saffron/users-moved'
+        args[5]['mounts'] = deepcopy(args[6])
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
+        args = self.fixture()
+        changed_ref = 'registry/redis:mutable'
+        args[1]['services']['redis']['image'] = changed_ref
+        args[5]['old_images']['redis']['reference'] = changed_ref
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
+            verify_conversion_recovery(*args)
+
     def test_mixed_snapshot_times_are_rejected(self):
         args = self.fixture()
         old = args[5]['snapshots'][0]
@@ -90,7 +131,7 @@ class ConversionRecoveryTests(unittest.TestCase):
     def test_changed_metadata_or_rollback_is_rejected(self):
         args = self.fixture()
         args[2] = b'custom_app: false\n'
-        with self.assertRaisesRegex(ConversionRecoveryError, 'metadata'):
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
             verify_conversion_recovery(*args)
         args = self.fixture()
         args[3] = {'services': {}}
@@ -115,7 +156,7 @@ class ConversionRecoveryTests(unittest.TestCase):
             verify_conversion_recovery(*args)
         args = self.fixture()
         del args[5]['old_images']['redis']
-        with self.assertRaisesRegex(ConversionRecoveryError, 'image inventory'):
+        with self.assertRaisesRegex(ConversionRecoveryError, 'reviewed pre-state'):
             verify_conversion_recovery(*args)
 
     def test_running_or_different_instance_is_rejected(self):
