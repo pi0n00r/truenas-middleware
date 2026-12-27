@@ -24,7 +24,8 @@ def get_restic_config(cloud_backup):
 
     url, env = remote.get_restic_config(cloud_backup)
 
-    cmd = ["restic", "--no-cache", "--json", "-r", f"{remote.rclone_type}:{url}/{remote_path}"]
+    backend = getattr(remote, "restic_type", remote.rclone_type)
+    cmd = ["restic", "--no-cache", "--json", "-r", f"{backend}:{url}/{remote_path}"]
 
     env["RESTIC_PASSWORD"] = cloud_backup["password"]
 

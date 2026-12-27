@@ -8,7 +8,7 @@ from middlewared.api.current import (
 from middlewared.common.attachment import LockableFSAttachmentDelegate
 from middlewared.plugins.cloud.crud import CloudTaskServiceMixin
 from middlewared.plugins.cloud.model import CloudTaskModelMixin
-from middlewared.schema import Cron
+from middlewared.schema import Cron, Str
 from middlewared.service import pass_app, private, TaskPathService, ValidationErrors
 import middlewared.sqlalchemy as sa
 from middlewared.utils.path import FSLocation
@@ -27,6 +27,12 @@ class CloudBackupModel(CloudTaskModelMixin, sa.Model):
 
 class CloudBackupService(TaskPathService, CloudTaskServiceMixin, TaskStateMixin):
     allow_zvol = True
+
+    def _task_schema(self, provider):
+        schema = super()._task_schema(provider)
+        if provider.name == "B2":
+            return [*schema, Str("s3_endpoint", required=True, empty=False)]
+        return schema
 
     share_task_type = "CloudBackup"
     allowed_path_types = [FSLocation.CLUSTER, FSLocation.LOCAL]

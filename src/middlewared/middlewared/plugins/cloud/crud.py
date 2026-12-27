@@ -14,6 +14,9 @@ from middlewared.validators import validate_schema
 class CloudTaskServiceMixin:
     allow_zvol = False
 
+    def _task_schema(self, provider):
+        return provider.task_schema
+
     @private
     async def _get_credentials(self, credentials_id):
         try:
@@ -56,7 +59,7 @@ class CloudTaskServiceMixin:
 
         schema.append(Str("folder", required=True))
 
-        schema.extend(provider.task_schema)
+        schema.extend(self._task_schema(provider))
 
         schema.extend(self._common_task_schema(provider))
 
