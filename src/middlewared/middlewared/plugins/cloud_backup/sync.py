@@ -137,22 +137,24 @@ class CloudBackupService(Service):
     async def _sync(self, cloud_backup, options, job):
         job.set_progress(0, "Starting")
         try:
-            await self.middleware.call("cloud_backup.ensure_initialized", cloud_backup)
+            if not options["dry_run"]:
+                await self.middleware.call("cloud_backup.ensure_initialized", cloud_backup)
 
             await restic_backup(self.middleware, job, cloud_backup, options["dry_run"])
 
-            job.set_progress(100, "Cleaning up")
-            restic_config = get_restic_config(cloud_backup)
-            await run_restic(
-                job,
-                restic_config.cmd + ["forget", "--keep-last", str(cloud_backup["keep_last"]), "--prune"],
-                restic_config.env,
-            )
+            if not options["dry_run"]:
+                job.set_progress(100, "Cleaning up")
+                restic_config = get_restic_config(cloud_backup)
+                await run_restic(
+                    job,
+                    restic_config.cmd + ["forget", "--keep-last", str(cloud_backup["keep_last"]), "--prune"],
+                    restic_config.env,
+                )
 
             if "id" in cloud_backup:
                 await self.middleware.call("alert.oneshot_delete", "CloudBackupTaskFailed", cloud_backup["id"])
-            
-            job.set_progress(description="Done")
+
+            job.set_progress(100, "Done")
         except Exception:
             if "id" in cloud_backup:
                 await self.middleware.call("alert.oneshot_create", "CloudBackupTaskFailed", {

@@ -33,6 +33,7 @@ def get_restic_config(cloud_backup):
 
 
 async def run_restic(job, cmd, env, *, cwd=None, stdin=None, track_progress=False):
+    job.internal_data["messages"] = []
     job.middleware.logger.trace("Running %r", cmd)
     proc = await Popen(
         cmd,
@@ -59,7 +60,9 @@ async def run_restic(job, cmd, env, *, cwd=None, stdin=None, track_progress=Fals
         raise cancelled_error
     if proc.returncode != 0:
         message = "\n".join(job.internal_data.get("messages", []))
-        if message and proc.returncode != 1:
+        if not message:
+            message = f"restic failed with exit code {proc.returncode}"
+        elif proc.returncode != 1:
             if not message.endswith("\n"):
                 message += "\n"
             message += f"restic failed with exit code {proc.returncode}"
@@ -77,6 +80,7 @@ async def restic_check_progress(job, proc, track_progress=False):
     if not track_progress:
         read = await proc.stdout.read()
         await job.logs_fd_write(read)
+        job.internal_data["messages"] = read.decode("utf-8", "replace").splitlines()[-5:]
         return
 
     # backup or restore

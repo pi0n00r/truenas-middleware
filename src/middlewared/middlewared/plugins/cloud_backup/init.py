@@ -1,5 +1,6 @@
 import subprocess
 
+from middlewared.plugins.cloud.remotes import REMOTES
 from middlewared.plugins.cloud_backup.restic import get_restic_config
 from middlewared.service import CallError, Service, private
 
@@ -68,7 +69,10 @@ class CloudBackupService(Service):
 
         attrs = cloud_backup["attributes"]
         cred = cloud_backup["credentials"]["id"]
-        if "bucket" in attrs:
+        provider_type = cloud_backup["credentials"]["provider"]["type"]
+        if provider_type == "B2":
+            REMOTES[provider_type].ensure_restic_bucket(cloud_backup)
+        elif "bucket" in attrs:
             existing_buckets = [b["Name"] for b in self.middleware.call_sync("cloudsync.list_buckets", cred)]
             if attrs["bucket"] not in existing_buckets:
                 self.middleware.call_sync("cloudsync.create_bucket", cred, attrs["bucket"])
