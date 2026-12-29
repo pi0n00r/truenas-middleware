@@ -52,6 +52,10 @@ def test_pool_network_and_catalog_require_readiness():
 def test_existing_nextcloud_instances_are_excluded():
     assert not check(installed=[{"id": "nextcloud", "metadata": {"name": "custom-app"}}])
     assert not check(installed=[{"id": "another", "metadata": {"name": "current-package"}}])
+    assert not check(installed=[{"id": "legacy", "metadata": {"name": "genasis-nextcloud34"}}])
+    assert not check(installed=[{"id": "legacy", "metadata": {
+        "name": "legacy-cloud", "title": "geNASis Nextcloud 34",
+    }}])
     assert not check(installed=None)
 
 

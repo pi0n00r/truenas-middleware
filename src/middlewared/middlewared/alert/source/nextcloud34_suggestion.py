@@ -44,15 +44,18 @@ def eligible(profile, offer, dismissed, pools, network, catalog_config, catalog_
     if len(matches) != 1 or not isinstance(installed, list):
         return False
     selected_name = matches[0]["name"]
-    if any(
-        isinstance(item, dict) and (
-            item.get("id") == "nextcloud"
-            or (isinstance(item.get("metadata"), dict)
-                and item["metadata"].get("name") in ("nextcloud", selected_name))
-        )
-        for item in installed
-    ):
-        return False
+    for item in installed:
+        if not isinstance(item, dict) or not isinstance(item.get("metadata"), dict):
+            return False
+        metadata = item["metadata"]
+        identifiers = (item.get("id"), metadata.get("name"), metadata.get("title"))
+        if any(
+            isinstance(value, str) and (
+                value == selected_name or re.search("nextcloud", value, re.IGNORECASE)
+            )
+            for value in identifiers
+        ):
+            return False
     return True
 
 
