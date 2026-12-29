@@ -1,7 +1,8 @@
 # AI-NOTICE:Schema-Version=0.1
 # AI-NOTICE:Project=genasis
-# AI-NOTICE:Modification=Fresh-install Nextcloud 34 review suggestion
+# AI-NOTICE:Modification=Fresh-install catalog-resolved Nextcloud review suggestion
 from datetime import timedelta
+import re
 
 from middlewared.alert.base import (
     Alert, AlertCategory, AlertClass, AlertLevel, AlertSource, DismissableAlertClass,
@@ -10,6 +11,7 @@ from middlewared.alert.schedule import IntervalSchedule
 
 
 PROFILE_KEY = "genasis:nextcloud_profile"
+# Preserve these persisted keys so prior dismissals and fresh-install intent survive updates.
 OFFER_KEY = "genasis:nextcloud34_suggestion_offer"
 DISMISSED_KEY = "genasis:nextcloud34_suggestion_dismissed"
 
@@ -28,26 +30,39 @@ def eligible(profile, offer, dismissed, pools, network, catalog_config, catalog_
         return False
     if not isinstance(catalog_config, dict) or "stable" not in catalog_config.get("preferred_trains", []):
         return False
-    app = (catalog_apps or {}).get("stable", {}).get("genasis-nextcloud34", {})
-    if not (app.get("healthy") is True and app.get("latest_version") == "1.2.8"
-            and app.get("latest_app_version") == "34.0.7"):
+    if not isinstance(catalog_apps, dict) or not isinstance(catalog_apps.get("stable"), dict):
         return False
-    if not isinstance(installed, list) or any(
-        item.get("id") == "nextcloud" or item.get("metadata", {}).get("name") in
-        ("nextcloud", "genasis-nextcloud34")
-        for item in installed if isinstance(item, dict)
+    # Resolve the current offering from catalog metadata. Never pin its package name or version here.
+    matches = [
+        app for app in catalog_apps["stable"].values()
+        if isinstance(app, dict) and app.get("healthy") is True
+        and isinstance(app.get("latest_version"), str) and app["latest_version"]
+        and isinstance(app.get("name"), str) and app["name"]
+        and isinstance(app.get("title"), str)
+        and re.search(r"\bgenasis\b.*\bnextcloud\b", app["title"], re.IGNORECASE)
+    ]
+    if len(matches) != 1 or not isinstance(installed, list):
+        return False
+    selected_name = matches[0]["name"]
+    if any(
+        isinstance(item, dict) and (
+            item.get("id") == "nextcloud"
+            or (isinstance(item.get("metadata"), dict)
+                and item["metadata"].get("name") in ("nextcloud", selected_name))
+        )
+        for item in installed
     ):
         return False
     return True
 
 
-class ReviewNextcloud34AlertClass(AlertClass, DismissableAlertClass):
+class ReviewNextcloudAlertClass(AlertClass, DismissableAlertClass):
     category = AlertCategory.APPLICATIONS
     level = AlertLevel.NOTICE
-    title = "Nextcloud 34 Is Available for Review"
+    title = "Nextcloud Is Available for Review"
     text = (
         "This fresh geNASis installation was optimized for Nextcloud. "
-        "Review Nextcloud 34.0.7 in the stable train under Applications > Discover. "
+        "Review the current geNASis Nextcloud offering in the stable Apps catalog. "
         "Opening the catalog does not install or start an app."
     )
 
@@ -74,5 +89,5 @@ class Nextcloud34SuggestionAlertSource(AlertSource):
         except Exception:
             return []
         if eligible(profile, offer, dismissed, pools, network, catalog_config, catalog_apps, installed):
-            return [Alert(ReviewNextcloud34AlertClass, key="fresh-install")]
+            return [Alert(ReviewNextcloudAlertClass, key="fresh-install")]
         return []
