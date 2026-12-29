@@ -8,6 +8,7 @@ Section: admin
 Priority: optional
 Maintainer: William Grzybowski <william@grzy.org>
 Build-Depends: debhelper-compat (= 12)
+Rules-Requires-Root: binary-targets
 Standards-Version: 4.4.0
 Homepage: https://github.com/pi0n00r/genasis
 
