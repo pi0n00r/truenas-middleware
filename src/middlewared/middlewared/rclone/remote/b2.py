@@ -1,3 +1,4 @@
+from contextlib import closing
 import re
 import textwrap
 
@@ -96,7 +97,7 @@ class B2RcloneRemote(BaseRcloneRemote):
     def ensure_restic_bucket(self, task):
         endpoint, env = self.get_restic_config(task)
         try:
-            with boto3.client(
+            with closing(boto3.client(
                 "s3",
                 endpoint_url=f"https://{endpoint}",
                 region_name=env["AWS_DEFAULT_REGION"],
@@ -109,7 +110,7 @@ class B2RcloneRemote(BaseRcloneRemote):
                     retries={"mode": "standard", "total_max_attempts": 3},
                     s3={"addressing_style": "path"},
                 ),
-            ) as client:
+            )) as client:
                 client.list_objects_v2(
                     Bucket=task["attributes"]["bucket"],
                     Prefix=normalize_repository_folder(task["attributes"]["folder"]) + "/",

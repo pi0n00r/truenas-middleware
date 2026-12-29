@@ -1,8 +1,10 @@
 import asyncio
 import subprocess
-from unittest.mock import MagicMock, Mock, call
+from unittest.mock import Mock, call
 
+import boto3
 from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.stub import Stubber
 import pytest
 
 from middlewared.plugins.cloud.remotes import REMOTES
@@ -32,9 +34,8 @@ def b2_task():
 
 @pytest.fixture
 def s3_client(monkeypatch):
-    client = MagicMock()
+    client = Mock()
     factory = Mock(return_value=client)
-    client.__enter__.return_value = client
     monkeypatch.setattr("middlewared.rclone.remote.b2.boto3.client", factory)
     return factory, client
 
@@ -170,6 +171,7 @@ def test_b2_init_checks_only_repository_prefix(monkeypatch, b2_task, s3_client):
     assert options["config"].retries == {"mode": "standard", "total_max_attempts": 3}
     assert options["config"].s3 == {"addressing_style": "path"}
     client.list_objects_v2.assert_called_once_with(Bucket="private-bucket", Prefix="restic/nas/", MaxKeys=1)
+    client.close.assert_called_once_with()
     client.list_buckets.assert_not_called()
     client.create_bucket.assert_not_called()
     middleware.call_sync.assert_called_once_with("network.general.will_perform_activity", "cloud_backup")
@@ -180,6 +182,26 @@ def test_b2_init_checks_only_repository_prefix(monkeypatch, b2_task, s3_client):
         text=True,
         check=True,
     )
+
+
+def test_b2_preflight_uses_real_s3_client_without_context_protocol(monkeypatch, b2_task):
+    client = boto3.client(
+        "s3", endpoint_url="https://s3.us-west-004.backblazeb2.com", region_name="us-west-004",
+        aws_access_key_id="key-id", aws_secret_access_key="application-key",
+    )
+    close = Mock(wraps=client.close)
+    monkeypatch.setattr(client, "close", close)
+    monkeypatch.setattr("middlewared.rclone.remote.b2.boto3.client", Mock(return_value=client))
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "list_objects_v2", {"IsTruncated": False, "KeyCount": 0},
+            {"Bucket": "private-bucket", "Prefix": "restic/nas/", "MaxKeys": 1},
+        )
+
+        B2RcloneRemote(None).ensure_restic_bucket(b2_task)
+
+        stubber.assert_no_pending_responses()
+    close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("error, message", [
@@ -204,6 +226,7 @@ def test_b2_failed_bucket_check_never_initializes(monkeypatch, b2_task, s3_clien
         service.init(b2_task)
 
     assert "sensitive-value" not in str(raised.value)
+    s3_client[1].close.assert_called_once_with()
     run.assert_not_called()
     middleware.call_sync.assert_called_once_with("network.general.will_perform_activity", "cloud_backup")
 
