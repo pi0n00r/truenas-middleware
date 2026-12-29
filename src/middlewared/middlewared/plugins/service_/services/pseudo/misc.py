@@ -8,6 +8,9 @@ from middlewared.plugins.service_.services.base_state import ServiceState
 
 
 class PseudoServiceBase(ServiceInterface):
+    # Pseudo services have no systemd unit unless a subclass declares one.
+    systemd_unit = NotImplemented
+
     async def get_state(self):
         return ServiceState(True, [])
 
